@@ -1,6 +1,6 @@
-# PDF Reader
+# LLM Wiki
 
-A Nuxt 4 app for reading a PDF and starting chat threads about parts of it, built on the Vercel AI SDK (v7).
+A Nuxt 4 app where an agent turns your sources into a linked markdown wiki ([PRD](docs/PRD%20LLM%20Wiki%20Agent.md)). Built so far: sign-in (F1) and creating, renaming and deleting wikis (F2). The original PDF reader prototype lives at `/reader`: it reads a PDF and starts chat threads about parts of it, built on the Vercel AI SDK (v7).
 
 ```
 ┌─────────────┬──────────────────────┬──────────────────────┐
@@ -16,7 +16,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000 and sign in (see below). Then drop in a PDF, click **Open PDF**, or open the bundled sample.
+Open http://localhost:3000 and sign in (see below). The home page lists your wikis; the PDF reader is at `/reader`.
 
 ## Sign-in (F1)
 
@@ -42,7 +42,21 @@ npm run auth:owner            # asks for the owner's password
 
 Passkeys can be added under the account menu (bottom-left) → **Security**. Sign-in is rate-limited to 5 attempts per 15 minutes per IP; set `TRUST_PROXY=1` only behind a reverse proxy.
 
-## Using it
+## Wikis (F2)
+
+Each wiki is a bare git repo at `<WIKI_DATA_DIR>/<id>.git` (default `./data/wikis`) plus a row in `app.wiki` ([PRD](docs/PRD%20F2%20Wiki%20Lifecycle.md)). The server needs the `git` binary. A new wiki's first commit holds `SCHEMA.md`, `index.md`, `log.md`, `wiki/welcome.md` and `raw/`, seeded from a template in `server/templates/<id>/`.
+
+Renaming changes only the name and URL (old URLs redirect). Deleting needs the wiki's name typed, then moves the repo to `<WIKI_DATA_DIR>/.trash/`:
+
+| Command | Does |
+| --- | --- |
+| `npm run wiki:restore -- <id or slug>` | Brings a deleted wiki back with its history |
+| `npm run wiki:purge` | Permanently removes wikis deleted more than 30 days ago (asks first; `--yes` for cron, `--dry-run`, `--days N`) |
+
+After pulling F2, apply its migration with `npx supabase migration up` (local) or `npm run db:push` (hosted).
+
+## Using the PDF reader
+
 
 - **Ask about text:** select text in the PDF, then click **Ask about selection**.
 - **Ask about pages:** tick the checkbox above one or more pages, then click **Ask about N pages**.
@@ -70,7 +84,12 @@ and run with `NUXT_LLM_MODE=live`.
 
 | Path | What it does |
 | --- | --- |
-| `app/pages/index.vue` | Three-column layout, PDF loading, creating threads |
+| `app/pages/index.vue`, `app/pages/w/[slug].vue` | Wiki list; wiki workspace (page tree, read-only viewer) |
+| `app/components/wiki/` | New-wiki dialog and template picker, card, rename field, delete dialog |
+| `server/api/wikis/`, `server/api/templates.get.ts` | Wiki API |
+| `server/utils/wiki-repo.ts`, `server/utils/wikis.ts` | Git repo on disk; `app.wiki` rows kept in step with it |
+| `server/templates/` | The five wiki templates |
+| `app/pages/reader.vue` | PDF reader: three-column layout, PDF loading, creating threads |
 | `app/pages/login.vue`, `app/pages/settings/security.vue` | Sign-in; passkeys and signed-in devices |
 | `app/middleware/auth.global.ts` | Sends signed-out visitors to `/login` |
 | `server/utils/auth.ts`, `server/middleware/auth.ts` | Better Auth config; the `/api` session guard |

@@ -1,0 +1,8 @@
+{
+  "id": "blank",
+  "name": "Blank",
+  "description": "One generic page type and the basic rules. Shape it yourself in SCHEMA.md.",
+  "pageTypes": [
+    { "type": "page", "use": "Any topic" }
+  ]
+}

@@ -61,3 +61,29 @@ export interface PdfMark {
   title: string
   active: boolean
 }
+
+/** A page type a wiki template's SCHEMA.md defines. */
+export interface WikiPageType {
+  type: string
+  use: string
+}
+
+/** A template offered when creating a wiki (F2). */
+export interface WikiTemplateInfo {
+  id: string
+  name: string
+  description: string
+  pageTypes: WikiPageType[]
+}
+
+/** A wiki as the API returns it. Dates are ISO strings. */
+export interface WikiSummary {
+  id: string
+  name: string
+  slug: string
+  template: string
+  createdAt: string
+  updatedAt: string
+  /** Markdown pages under `wiki/`; null if the repo couldn't be read. */
+  pageCount: number | null
+}

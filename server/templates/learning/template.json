@@ -1,0 +1,12 @@
+{
+  "id": "learning",
+  "name": "Learning notes",
+  "description": "Retain what you read and watch: concepts, techniques, examples and common mistakes.",
+  "pageTypes": [
+    { "type": "concept", "use": "An idea explained from first principles" },
+    { "type": "technique", "use": "A how-to: when to use it, the steps, the pitfalls" },
+    { "type": "example", "use": "A worked example that shows a concept or technique" },
+    { "type": "misconception", "use": "A common mistake and why it's wrong" },
+    { "type": "source-summary", "use": "What one course, video, book or post covers" }
+  ]
+}

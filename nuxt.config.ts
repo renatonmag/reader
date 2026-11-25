@@ -4,8 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineNuxtConfig({
   compatibilityDate: '2026-11-01',
   devtools: { enabled: false },
-  // The reader is fully client-side (pdf.js, IndexedDB, localStorage);
-  // only /api/chat runs on the server.
+  // A client-side SPA: the server serves the shell and /api only.
   ssr: false,
   modules: ['shadcn-nuxt'],
   // Only .vue files are components: the ai-elements folders also hold index.ts barrels.
@@ -18,11 +17,15 @@ export default defineNuxtConfig({
   // Tailwind first, so the app's own styles in main.css win over its resets.
   css: ['~/assets/css/tailwind.css', '~/assets/main.css'],
   app: {
-    head: { title: 'PDF Reader' },
+    head: { title: 'LLM Wiki' },
   },
   runtimeConfig: {
     // 'stub' (default) never calls a real LLM. See server/utils/llm.ts.
     llmMode: 'stub',
+  },
+  nitro: {
+    // Wiki templates (server/templates/<id>/…), read with useStorage('assets:templates').
+    serverAssets: [{ baseName: 'templates', dir: './templates' }],
   },
   vite: {
     plugins: [tailwindcss()],

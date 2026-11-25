@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LogOutIcon, ShieldIcon, UserIcon } from '@lucide/vue'
+import { BookOpenIcon, FileTextIcon, LogOutIcon, ShieldIcon, UserIcon } from '@lucide/vue'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,6 +9,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { authClient } from '~/lib/auth-client'
+
+/** `sidebar`: full-width row at the bottom of a column. `header`: compact, top right. */
+const props = withDefaults(defineProps<{ placement?: 'sidebar' | 'header' }>(), { placement: 'sidebar' })
 
 const session = authClient.useSession()
 const email = computed(() => session.value.data?.user.email ?? '')
@@ -26,13 +29,24 @@ async function signOut(everywhere: boolean) {
 <template>
   <DropdownMenu>
     <DropdownMenuTrigger as-child>
-      <button class="account-menu__trigger" :title="email">
+      <button class="account-menu__trigger" :class="`account-menu__trigger--${props.placement}`" :title="email" :aria-label="`Account: ${email}`">
         <UserIcon class="size-4 shrink-0" />
-        <span class="truncate">{{ email || 'Account' }}</span>
+        <span class="account-menu__label truncate">{{ email || 'Account' }}</span>
       </button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" side="top" class="w-56">
+    <DropdownMenuContent
+      :align="props.placement === 'header' ? 'end' : 'start'"
+      :side="props.placement === 'header' ? 'bottom' : 'top'"
+      class="w-56"
+    >
       <DropdownMenuLabel class="truncate font-normal text-muted-foreground">{{ email }}</DropdownMenuLabel>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem @select="navigateTo('/')">
+        <BookOpenIcon class="size-4" /> Wikis
+      </DropdownMenuItem>
+      <DropdownMenuItem @select="navigateTo('/reader')">
+        <FileTextIcon class="size-4" /> PDF reader (prototype)
+      </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem @select="navigateTo('/settings/security')">
         <ShieldIcon class="size-4" /> Security
@@ -56,4 +70,10 @@ async function signOut(everywhere: boolean) {
   cursor: pointer; text-align: left;
 }
 .account-menu__trigger:hover { color: var(--app-text); background: var(--app-panel); }
+.account-menu__trigger--header {
+  width: auto; max-width: 240px; padding: 6px 10px; border: 1px solid var(--app-border); border-radius: 8px;
+}
+@media (max-width: 639px) {
+  .account-menu__trigger--header .account-menu__label { display: none; }
+}
 </style>

@@ -1,0 +1,12 @@
+{
+  "id": "market",
+  "name": "Market brief",
+  "description": "Keep a living brief on a market: companies, products, pricing and trends.",
+  "pageTypes": [
+    { "type": "company", "use": "A competitor, partner or player in the market" },
+    { "type": "product", "use": "One product: what it does, for whom, how it's positioned" },
+    { "type": "pricing", "use": "A pricing model or price point, dated" },
+    { "type": "trend", "use": "A shift in the market, with the evidence for it" },
+    { "type": "customer-segment", "use": "A group of buyers: needs, size, who serves them" }
+  ]
+}

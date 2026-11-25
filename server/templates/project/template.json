@@ -1,0 +1,12 @@
+{
+  "id": "project",
+  "name": "Project context",
+  "description": "Durable context about a project for you and your agents: components, decisions, terms.",
+  "pageTypes": [
+    { "type": "component", "use": "A part of the system: what it does, its interfaces, its owner" },
+    { "type": "decision", "use": "A decision, its alternatives and why it was made" },
+    { "type": "glossary-term", "use": "A project-specific term and what it means here" },
+    { "type": "how-to", "use": "Steps for a recurring task" },
+    { "type": "open-issue", "use": "A known problem or unanswered question" }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "research",
+  "name": "Research topic",
+  "description": "Map a field you can cite from: papers, people, claims and open questions.",
+  "pageTypes": [
+    { "type": "concept", "use": "An idea, method or term in the field" },
+    { "type": "entity", "use": "A person, lab, organization or dataset" },
+    { "type": "paper", "use": "One paper, report or article: what it claims and how" },
+    { "type": "claim", "use": "A specific finding, with the evidence for and against it" },
+    { "type": "open-question", "use": "Something the sources disagree on or don't answer" }
+  ]
+}

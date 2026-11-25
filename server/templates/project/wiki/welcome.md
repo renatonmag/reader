@@ -1,0 +1,30 @@
+---
+type: guide
+sources: []
+updated: {{createdDate}}
+confidence: high
+---
+# Welcome to {{wikiName}}
+
+Durable context about a project, for you and for the coding agents you work with.
+
+This page is a guide, not knowledge, so it is the one page without sources. Delete it whenever you like.
+
+## How this wiki works
+
+1. **Add a source** in the agent panel: paste a URL, upload a PDF, or paste text. The original is kept in `raw/` and never changed.
+2. **The agent writes pages** in `wiki/`, links them to each other with `[[wikilinks]]`, and cites the source for every fact.
+3. **You review the changes** before they land. Accept them, edit them, or reject them.
+4. **Ask questions.** Answers come from these pages, with citations, and a good answer can become a page.
+
+## Good first sources
+
+- The project's README.
+- An architecture doc or design spec.
+- A decision you made recently and the discussion behind it.
+
+## Files you can edit
+
+- `SCHEMA.md` tells the agent what kinds of pages to write and how. Change it if the pages aren't what you want.
+- `index.md` lists every page with a one-line summary. The agent keeps it up to date.
+- `log.md` records every change and why. The agent only appends to it.

@@ -11,7 +11,7 @@ import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/tables/style/tables.css'
 
-const props = defineProps<{ markdown: string }>()
+const props = defineProps<{ markdown: string; readonly?: boolean }>()
 const emit = defineEmits<{ change: [markdown: string] }>()
 
 const root = ref<HTMLDivElement>()
@@ -24,6 +24,7 @@ onMounted(async () => {
       ctx.set(defaultValueCtx, props.markdown)
       ctx.update(editorViewOptionsCtx, (prev) => ({
         ...prev,
+        editable: () => !props.readonly,
         attributes: { class: 'md-editor__doc', spellcheck: 'false' },
       }))
       ctx.get(listenerCtx).markdownUpdated((_ctx, md, prev) => {
