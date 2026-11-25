@@ -40,7 +40,11 @@ body {
    browser defaults this app was designed with. */
 h1, h2 { margin: 0; font-weight: 700; }
 ol { list-style: decimal; }
-button, textarea, input { font: inherit; color: inherit; }
+/* In Tailwind's base layer, so utility classes on shadcn-vue components
+   (text-primary-foreground, text-sm…) still win over it. */
+@layer base {
+  button, textarea, input { font: inherit; color: inherit; }
+}
 
 .muted { color: var(--app-muted); }
 .small { font-size: 12px; }

@@ -153,5 +153,6 @@ const selectedPath = computed({
         </FileTree>
       </TabsContent>
     </Tabs>
+    <AccountMenu />
   </aside>
 </template>
