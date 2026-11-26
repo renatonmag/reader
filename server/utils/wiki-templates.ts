@@ -2,10 +2,11 @@
 // template.json manifest and the files it seeds (SCHEMA.md, wiki/welcome.md).
 // They are bundled as Nitro server assets, so this file is server-only.
 import type { WikiTemplateInfo } from '../../shared/types'
-import type { RepoFile } from './wiki-repo'
+import type { WikiFile } from '../lib/wiki'
+import { serializeManifest } from './source-manifest'
 
 export interface WikiTemplate extends WikiTemplateInfo {
-  files: RepoFile[]
+  files: WikiFile[]
 }
 
 /** Display order in the picker. */
@@ -17,7 +18,7 @@ async function load(): Promise<WikiTemplate[]> {
   const storage = useStorage('assets:templates')
   const keys = await storage.getKeys()
   const byId = new Map<string, WikiTemplate>()
-  const files = new Map<string, RepoFile[]>()
+  const files = new Map<string, WikiFile[]>()
 
   for (const key of keys) {
     const [id, ...rest] = key.split(':')
@@ -47,7 +48,7 @@ export async function getWikiTemplate(id: string) {
 }
 
 /** The files a new wiki starts with: the template's, plus the common ones. */
-export function seedFiles(template: WikiTemplate, wikiName: string, date = new Date()): RepoFile[] {
+export function seedFiles(template: WikiTemplate, wikiName: string, date = new Date()): WikiFile[] {
   const createdDate = date.toISOString().slice(0, 10)
   const fill = (s: string) => s.replaceAll('{{wikiName}}', wikiName).replaceAll('{{createdDate}}', createdDate)
   return [
@@ -56,6 +57,7 @@ export function seedFiles(template: WikiTemplate, wikiName: string, date = new D
       path: 'index.md',
       content: `# Index\n\nEvery page in this wiki, with a one-line summary. The agent keeps this list up to date.\n\n<!-- One line per page: - [[slug]]: summary -->\n`,
     },
-    { path: 'raw/.gitkeep', content: '' },
+    // An empty manifest, so raw/ (Sources) exists from the start.
+    { path: 'raw/sources.json', content: serializeManifest([]) },
   ]
 }

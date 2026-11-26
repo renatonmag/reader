@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { WikiError } from '../wikis'
+import { WikiError } from '../../lib/wiki'
 
 /** One text run: string, baseline origin (PDF units, y up), font size, advance width. */
 export interface PdfItem {

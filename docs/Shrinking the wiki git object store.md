@@ -1,5 +1,7 @@
 # Shrinking the wiki git object store
 
+> **Retired (Nov 27, 2026).** Wikis are no longer git repos ([Wiki Storage Without Git](./PRD%20Wiki%20Storage%20Without%20Git.md)), so nothing here applies. Kept for the record.
+
 Nov 26, 2026 · @Renato Magalhães
 
 Markdown history packs to a few MB in git; a large object store almost always means binaries, unpacked objects or churning files, and all three are fixable without dropping git.

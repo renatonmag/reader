@@ -1,6 +1,6 @@
 # LLM Wiki
 
-A Nuxt 4 app where an agent turns sources into a linked markdown wiki. Specs live in `docs/` (PRD per feature: F1 login, F2 wiki lifecycle, F3 URL ingest, F4 PDF ingest). The original PDF reader prototype is at `/reader`.
+A Nuxt 4 app where an agent turns sources into a linked markdown wiki. Specs live in `docs/` (PRD per feature: F1 login, F2 wiki lifecycle, F3 URL ingest, F4 PDF ingest, F5 pasted text; plus *Wiki Storage Without Git*, which replaced F2's git storage). The original PDF reader prototype is at `/reader`.
 
 ## Stack
 
@@ -11,7 +11,7 @@ A Nuxt 4 app where an agent turns sources into a linked markdown wiki. Specs liv
 - **Vercel AI SDK v7** (`ai`, `@ai-sdk/vue`): `streamText` on the server, `useChat` on the client. The model is a stub (`server/utils/stub-model.ts`); `server/utils/llm.ts` is the only place that picks a model (`NUXT_LLM_MODE`).
 - **Better Auth** (+ passkey plugin) running inside Nitro at `/api/auth/*`. Single owner account, no sign-up. Every other `/api/*` route needs a session (`server/middleware/auth.ts`).
 - **Postgres via `pg`** (one pool in `server/utils/db.ts`, `search_path=app,public`). All app tables live in the `app` schema with RLS on and no Data API access. Supabase is only used as the Postgres host, not for its auth or APIs.
-- **Wikis on disk**: one bare git repo per wiki at `<WIKI_DATA_DIR>/<id>.git` (default `./data/wikis`), driven by the system `git` binary. Rows in `app.wiki` are kept in step with the repos. Sources (F3, F4): markdown in git (`raw/<slug>.md` + the append-only `raw/sources.json`), fetched HTML, uploaded PDFs and images in a content-addressed blob store (`BLOB_DATA_DIR`, default `./data/blobs`), rows in `app.source`. Binaries never go in git (`commitFiles` refuses them under `raw/`).
+- **Wikis on disk**: one plain directory per wiki at `<WIKI_DATA_DIR>/<id>/` (default `./data/wikis`), no git and no history. `server/lib/wiki/` is the only code that touches it: lifecycle, reads, the per-wiki lease (`app.wiki_lock`, one writer at a time across processes, `409 busy` / `409 run_active`), and `change()`, the one write path (rules → journal → apply → one `app.wiki_activity` row). Agent runs (F6) will write into a run stage and apply it as one change, with no review. Rows in `app.wiki` are kept in step with the directories. Sources (F3, F4): markdown in the wiki (`raw/<slug>.md` + the append-only `raw/sources.json`), fetched HTML, uploaded PDFs and images in a content-addressed blob store (`BLOB_DATA_DIR`, default `./data/blobs`), rows in `app.source`. Binaries never go in the wiki (the rules allow only markdown and the manifest).
 - **zod** for validation; `tsx` runs the scripts in `scripts/`.
 - **Vitest** (`npm test`): unit tests, converter golden files in `test/fixtures/ingest/` (`npm run test:golden` rewrites them; PDF fixtures are built in code by `test/helpers/make-pdf.ts`), and integration tests that need the local Supabase stack running.
 
@@ -42,7 +42,7 @@ npm run dev             # http://localhost:3000
 
 ## User flow scripts (`scripts/`)
 
-Operator tasks that have no UI. They read `.env`, talk to the same Postgres and wiki storage as the server, and reuse `server/utils/*` (so those modules must stay importable from plain Node: no Nitro auto-imports in `db.ts`, `auth.ts`, `env.ts`, `wiki-repo.ts`, `wikis.ts`).
+Operator tasks that have no UI. They read `.env`, talk to the same Postgres and wiki storage as the server, and reuse `server/utils/*` (so those modules must stay importable from plain Node: no Nitro auto-imports in `db.ts`, `auth.ts`, `env.ts`, or anything under `server/lib/`).
 
 | Command | Flow |
 | --- | --- |
@@ -55,12 +55,17 @@ Operator tasks that have no UI. They read `.env`, talk to the same Postgres and 
 
 `auth:owner` and `wiki:purge` are interactive; `wiki:purge` without `--dry-run` deletes data irreversibly, so don't run it without asking.
 
+## Resetting local wiki data
+
+Wikis made before the move off git can't be read (the server refuses to boot while `<id>.git` folders remain). To start over: stop the dev server, delete `data/wikis` and `data/blobs` (or `WIKI_DATA_DIR` / `BLOB_DATA_DIR`), then `npx supabase migration up`. The `20261127120000` migration deletes every wiki row; the owner account stays.
+
 ## Layout
 
 - `app/pages/` — `index.vue` (wiki list), `w/[slug].vue` (wiki workspace), `login.vue`, `settings/security.vue`, `reader.vue` (PDF prototype)
 - `app/components/wiki/`, `app/composables/` — wiki UI and client state
 - `server/api/` — wiki, templates, chat and auth routes
-- `server/utils/` — auth, db, env, wiki repo/store, sources, blob store, LLM; `server/utils/ingest/` — URL ingest (safe fetch, conversion), PDF ingest (worker reader, layout converter), shared commit/lock code
+- `server/lib/wiki/` — the wiki library (see *Wikis on disk*); `server/utils/wiki.ts` re-exports its public API for Nitro auto-imports. It lives outside `server/utils/` because Nitro auto-imports every export under `server/utils/`, nested folders included
+- `server/utils/` — auth, db, env, sources, blob store, templates, LLM; `server/utils/ingest/` — URL ingest (safe fetch, conversion), PDF ingest (worker reader, layout converter), the shared ingest session (`session.ts`: lease, deadline, save)
 - `server/templates/<id>/` — wiki templates (served as Nitro server assets)
-- `server/plugins/` — boot checks (auth env, git + data dir, blob dir, orphan and source sweeps)
+- `server/plugins/` — boot checks (auth env, data dir, blob dir, leftover git repos), journal replay of interrupted changes, orphan, lease and source sweeps
 - `shared/types.ts` — types shared by app and server

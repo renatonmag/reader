@@ -1,8 +1,7 @@
 // F3 acceptance criteria, driven through `ingestUrl` against a local fixture
 // server (allow-listed for tests only), temp WIKI_DATA_DIR and BLOB_DATA_DIR,
 // and the local Supabase Postgres. Needs `npm run db:start` and the migrations.
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,11 +12,9 @@ process.env.WIKI_DATA_DIR = path.join(tmp, 'wikis')
 process.env.BLOB_DATA_DIR = path.join(tmp, 'blobs')
 
 const { getPool, closePool } = await import('../../server/utils/db')
-const { wikiRepo, CommitRuleError, repoPath } = await import('../../server/utils/wiki-repo')
-const { wikiStore } = await import('../../server/utils/wikis')
+const { wikis, wikiAt, ChangeRuleError, prepareSync, sweepWikiData } = await import('../../server/lib/wiki')
 const { blobStore, ensureBlobStoreReadySync } = await import('../../server/utils/blob-store')
 const { sourceStore, readManifest } = await import('../../server/utils/sources')
-const { isWikiLocked, tryLockWiki } = await import('../../server/utils/wiki-locks')
 const { ingestUrl, LIMITS } = await import('../../server/utils/ingest/url')
 
 const PORT = 4801
@@ -33,7 +30,7 @@ const prose = (topic: string, n = 3) =>
   Array.from(
     { length: n },
     (_, i) =>
-      `<p>Paragraph ${i + 1} about ${topic}. Sources are fetched once, converted to markdown, and committed to the wiki so the agent can cite them by heading. Images are stored outside git by content hash, which keeps the repository small even after hundreds of sources have been added over the years.</p>`,
+      `<p>Paragraph ${i + 1} about ${topic}. Sources are fetched once, converted to markdown, and saved to the wiki so the agent can cite them by heading. Images are stored by content hash, which keeps the wiki small even after hundreds of sources have been added over the years.</p>`,
   ).join('\n')
 
 const post = (title: string, body: string) =>
@@ -119,27 +116,33 @@ const db = () => getPool()
 let wikiId = ''
 
 async function makeWiki(name: string) {
-  const w = await wikiStore.create(
-    OWNER,
-    { name, template: 'blank' },
-    () => [
+  const w = await wikis.create(OWNER, {
+    name,
+    template: 'blank',
+    templateName: 'Blank',
+    files: [
       { path: 'SCHEMA.md', content: '# Schema\n' },
       { path: 'index.md', content: '# Index\n' },
       { path: 'wiki/welcome.md', content: '# Welcome\n' },
-      { path: 'raw/.gitkeep', content: '' },
+      { path: 'raw/sources.json', content: '[]\n' },
     ],
-    'Create wiki from template Blank',
-  )
+  })
   return w.id
 }
 
-const git = (id: string, ...args: string[]) =>
-  execFileSync('git', ['--git-dir', repoPath(id), ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
+const read = (id: string, p: string) => wikiAt(id).read(p)
+const wikiPath = (id: string) => path.join(process.env.WIKI_DATA_DIR!, id)
+const journalFiles = (id: string) => {
+  const dir = path.join(process.env.WIKI_DATA_DIR!, '.journal', id)
+  return existsSync(dir) ? readdirSync(dir) : []
+}
 
-const commitCount = (id: string) => Number(git(id, 'rev-list', '--count', 'refs/heads/main').trim())
+/** Activity rows of a wiki: one per change (and lifecycle event). */
+const changeCount = async (id: string) =>
+  Number((await db().query('select count(*) from app.wiki_activity where wiki_id = $1', [id])).rows[0].count)
 
 async function unlocked(id: string) {
-  for (let i = 0; i < 200 && isWikiLocked(id); i++) await new Promise((r) => setTimeout(r, 25))
+  for (let i = 0; i < 200 && (await wikiAt(id).holder()); i++) await new Promise((r) => setTimeout(r, 25))
 }
 
 async function expectCode(p: Promise<unknown>, code: string) {
@@ -148,7 +151,7 @@ async function expectCode(p: Promise<unknown>, code: string) {
 
 beforeAll(async () => {
   ensureBlobStoreReadySync()
-  wikiRepo.ensureReadySync()
+  prepareSync()
   await new Promise<void>((r) => server.listen(PORT, '127.0.0.1', () => r()))
   await db().query(`delete from app."user" where id = $1`, [OWNER])
   await db().query(`insert into app."user" (id, name, email, "emailVerified") values ($1, 'F3 test', 'f3-test@localhost', true)`, [OWNER])
@@ -171,21 +174,26 @@ afterAll(async () => {
 // --- tests ------------------------------------------------------------------
 
 describe('F3 ingest from URL', () => {
-  it('AC1: one commit with the markdown and one manifest line; original and images in the blob store', async () => {
-    const before = git(wikiId, 'rev-parse', 'refs/heads/main').trim()
+  it('AC1: one change with the markdown and one manifest line; original and images in the blob store', async () => {
+    const before = await changeCount(wikiId)
     const src = await ingestUrl(wikiId, { url: `${BASE}/post`, instruction: 'focus on tables' })
     expect(src).toMatchObject({ path: 'raw/a-fixture-post.md', title: 'A Fixture Post', imageCount: 3, siteName: 'Fixture Blog' })
 
-    const head = git(wikiId, 'rev-parse', 'refs/heads/main').trim()
-    expect(git(wikiId, 'rev-parse', `${head}^`).trim()).toBe(before)
-    const changed = git(wikiId, 'diff', '--name-status', before, head).trim().split('\n').sort()
-    expect(changed).toEqual(['A\traw/a-fixture-post.md', 'A\traw/sources.json'])
-    const numstat = git(wikiId, 'diff', '--numstat', before, head, '--', 'raw/sources.json').trim()
-    expect(numstat.startsWith('3\t0')).toBe(true) // "[", the entry, "]"
-
-    const msg = git(wikiId, 'log', '-1', '--format=%B', head)
-    expect(msg).toMatch(/^Add source: A Fixture Post\n\nSource-Id: [a-z0-9]{12}\nKind: url\nPath: raw\/a-fixture-post.md\nUrl: http:\/\/127\.0\.0\.1:4801\/post\nOriginal: [0-9a-f]{64}\.html\nImages: 3 saved, 2 skipped/)
-    expect(git(wikiId, 'log', '-1', '--format=%(trailers:key=Source-Id,valueonly)', head).trim()).toBe(src.id)
+    expect(await changeCount(wikiId)).toBe(before + 1)
+    const [change] = await wikiAt(wikiId).activity({ limit: 1 })
+    expect(change).toMatchObject({
+      kind: 'source.added',
+      actor: 'ingest',
+      title: 'Add source: A Fixture Post',
+      details: { sourceId: src.id, kind: 'url', path: 'raw/a-fixture-post.md', url: `${BASE}/post`, imagesSaved: 3, imagesSkipped: 2, instruction: 'focus on tables' },
+    })
+    expect(change!.details.original).toMatch(/^[0-9a-f]{64}\.html$/)
+    expect(change!.files).toEqual([
+      { path: 'raw/a-fixture-post.md', op: 'add' },
+      { path: 'raw/sources.json', op: 'update' },
+    ])
+    expect(journalFiles(wikiId)).toEqual([])
+    expect(await read(wikiId, 'raw/sources.json')).toMatch(/^\[\n\{"id":"[a-z0-9]{12}",[^\n]+\}\n\]\n$/) // "[", the entry, "]"
 
     const [entry] = await readManifest(wikiId)
     expect(entry!.assets).toHaveLength(3)
@@ -193,7 +201,7 @@ describe('F3 ingest from URL', () => {
     expect(blobs).toEqual([entry!.hash!, ...entry!.assets].sort())
     expect(blobs.filter((b) => b.endsWith('.png'))).toHaveLength(3)
 
-    const md = (await wikiRepo.readFile(wikiId, 'raw/a-fixture-post.md'))!
+    const md = (await read(wikiId, 'raw/a-fixture-post.md'))!
     expect(md).toMatch(/^---\nsource_id: "[a-z0-9]{12}"\nkind: "url"\ntitle: "A Fixture Post"\nurl: "http:\/\/127\.0\.0\.1:4801\/post"\n/)
     expect(md).toContain('\n# A Fixture Post\n')
     expect(md).toContain('| A | B |')
@@ -204,8 +212,8 @@ describe('F3 ingest from URL', () => {
     expect(md.replace(/<https?:[^>\s]+>/g, '')).not.toMatch(/<\/?[a-z][\w-]*[\s>/]/i)
     expect(requests).not.toContain('/secret.png')
 
-    const { rows } = await db().query('select instruction, original, commit_sha from app.source where id = $1', [src.id])
-    expect(rows[0]).toMatchObject({ instruction: 'focus on tables', original: entry!.hash, commit_sha: head })
+    const { rows } = await db().query('select instruction, original, change_id from app.source where id = $1', [src.id])
+    expect(rows[0]).toMatchObject({ instruction: 'focus on tables', original: entry!.hash, change_id: change!.id })
   })
 
   it('AC5: duplicates are refused, with tracking params too; allowDuplicate adds a snapshot', async () => {
@@ -215,14 +223,14 @@ describe('F3 ingest from URL', () => {
     await expectCode(ingestUrl(wikiId, { url: `${BASE}/redirect-ok` }), 'duplicate')
 
     const first = (await readManifest(wikiId))[0]!
-    const firstMd = await wikiRepo.readFile(wikiId, first.path)
+    const firstMd = await read(wikiId, first.path)
     const snap = await ingestUrl(wikiId, { url: `${BASE}/post`, allowDuplicate: true })
     expect(snap.path).toBe('raw/a-fixture-post-2.md')
     expect(snap.snapshotOf).toBe(first.id)
     const after = await readManifest(wikiId)
     expect(after[0]).toEqual(first)
     expect(after[1]).toMatchObject({ snapshot_of: first.id })
-    expect(await wikiRepo.readFile(wikiId, first.path)).toBe(firstMd)
+    expect(await read(wikiId, first.path)).toBe(firstMd)
   })
 
   it('AC4: private addresses are blocked, also through redirects', async () => {
@@ -240,10 +248,10 @@ describe('F3 ingest from URL', () => {
   })
 
   it('AC6: a JS-only page is refused and leaves nothing behind', async () => {
-    const commits = commitCount(wikiId)
+    const changes = await changeCount(wikiId)
     const blobs = (await blobStore.list(wikiId)).length
     await expectCode(ingestUrl(wikiId, { url: `${BASE}/js-only` }), 'extraction_empty')
-    expect(commitCount(wikiId)).toBe(commits)
+    expect(await changeCount(wikiId)).toBe(changes)
     expect((await blobStore.list(wikiId)).length).toBe(blobs)
   })
 
@@ -251,121 +259,166 @@ describe('F3 ingest from URL', () => {
     await expectCode(ingestUrl(wikiId, { url: `${BASE}/doc.pdf` }), 'use_pdf_upload')
   })
 
-  it('AC8: oversized and stalled responses fail without a commit', async () => {
-    const commits = commitCount(wikiId)
+  it('AC8: oversized and stalled responses fail without a change', async () => {
+    const changes = await changeCount(wikiId)
     await expectCode(ingestUrl(wikiId, { url: `${BASE}/big` }), 'too_large')
     LIMITS.budgetMs = 1500
     const t = Date.now()
     await expectCode(ingestUrl(wikiId, { url: `${BASE}/stall` }), 'timeout')
     expect(Date.now() - t).toBeLessThan(5000)
-    expect(commitCount(wikiId)).toBe(commits)
+    expect(await changeCount(wikiId)).toBe(changes)
   })
 
-  it('AC9: cancelling mid-fetch commits nothing', async () => {
-    const commits = commitCount(wikiId)
+  it('AC9: cancelling mid-fetch changes nothing', async () => {
+    const changes = await changeCount(wikiId)
     const abort = new AbortController()
     setTimeout(() => abort.abort(), 200)
     await expectCode(ingestUrl(wikiId, { url: `${BASE}/stall` }, { signal: abort.signal }), 'cancelled')
-    expect(commitCount(wikiId)).toBe(commits)
+    expect(await changeCount(wikiId)).toBe(changes)
   })
 
   it('AC10: two ingests at once: one wins, the other gets busy', async () => {
-    const commits = commitCount(wikiId)
+    const changes = await changeCount(wikiId)
     const results = await Promise.allSettled([
       ingestUrl(wikiId, { url: `${BASE}/slow` }),
       ingestUrl(wikiId, { url: `${BASE}/slow?x=2` }),
     ])
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
     expect(results.find((r) => r.status === 'rejected')).toMatchObject({ reason: { code: 'busy' } })
-    expect(commitCount(wikiId)).toBe(commits + 1)
+    expect(await changeCount(wikiId)).toBe(changes + 1)
   })
 
-  it('AC11: commitFiles keeps raw/ immutable and binary-free', async () => {
+  it('AC11: the rules keep raw/ immutable, append-only and markdown-only', async () => {
+    const wiki = wikiAt(wikiId)
     const existing = (await readManifest(wikiId))[0]!.path
-    await expect(wikiRepo.commitFiles(wikiId, [{ path: existing, content: 'changed' }], 'x')).rejects.toBeInstanceOf(CommitRuleError)
-    await expect(wikiRepo.commitFiles(wikiId, [{ path: 'raw/assets/a.png', content: 'x' }], 'x')).rejects.toBeInstanceOf(CommitRuleError)
-    await expect(wikiRepo.commitFiles(wikiId, [{ path: 'raw/notes.txt', content: 'x' }], 'x')).rejects.toBeInstanceOf(CommitRuleError)
-    await expect(wikiRepo.commitFiles(wikiId, [{ path: 'raw/sources.json', content: '[]\n' }], 'x')).rejects.toBeInstanceOf(CommitRuleError)
-    await expect(wikiRepo.commitFiles(wikiId, [{ path: 'index.md', content: 'x' }], 'x')).rejects.toBeInstanceOf(CommitRuleError)
-    // The source pipeline's own validator refuses a manifest that drops entries.
-    const { assertAppendOnly } = await import('../../server/utils/source-manifest')
-    await expect(
-      wikiRepo.commitFiles(wikiId, [{ path: 'raw/sources.json', content: '[]\n' }], 'x', { validate: (_p, a, b) => assertAppendOnly(a, b) }),
-    ).rejects.toThrow(/only grow/)
+    const lease = await wiki.lock({ kind: 'edit' })
+    const ingest = (put: { path: string; content: string }[]) => wiki.change(lease, { kind: 'source.added', actor: 'ingest', title: 'x', put })
+    try {
+      await expect(ingest([{ path: existing, content: 'changed' }])).rejects.toThrow(/immutable/)
+      await expect(ingest([{ path: 'raw/assets/a.png', content: 'x' }])).rejects.toBeInstanceOf(ChangeRuleError)
+      await expect(ingest([{ path: 'raw/notes.txt', content: 'x' }])).rejects.toBeInstanceOf(ChangeRuleError)
+      await expect(ingest([{ path: 'raw/sources.json', content: '[]\n' }])).rejects.toThrow(/only grow/)
+      await expect(ingest([{ path: 'index.md', content: 'x' }])).rejects.toBeInstanceOf(ChangeRuleError)
+      await expect(ingest([{ path: 'raw/new.md', content: 'a\u0000b' }])).rejects.toThrow(/not text/)
+      for (const bad of ['../x.md', 'raw/../index.md', '.git/config', 'raw/.hidden.md', 'wiki\\x.md', '/etc/passwd']) {
+        await expect(ingest([{ path: bad, content: 'x' }])).rejects.toBeInstanceOf(ChangeRuleError)
+      }
+      // A refused change writes nothing.
+      expect(journalFiles(wikiId)).toEqual([])
+    } finally {
+      await lease.release()
+    }
   })
 
   it('AC12 (ingest side): an image that is really HTML is not saved', async () => {
     const src = await ingestUrl(wikiId, { url: `${BASE}/fake-image-post` })
     expect(src.imageCount).toBe(0)
-    const md = (await wikiRepo.readFile(wikiId, src.path))!
+    const md = (await read(wikiId, src.path))!
     expect(md).toContain('[Fake (not saved)](http://127.0.0.1:4801/fake.png)')
   })
 
-  it('AC13: the sweep cleans up after a crash before and after the commit', async () => {
-    const commits = commitCount(wikiId)
+  it('AC13: the sweeps clean up after a crash before, during and after the change', async () => {
+    const changes = await changeCount(wikiId)
     await expect(
       ingestUrl(wikiId, { url: `${BASE}/article/crash-1` }, { afterBlobs: () => Promise.reject(new Error('crash')) }),
     ).rejects.toThrow('crash')
-    expect(commitCount(wikiId)).toBe(commits)
+    expect(await changeCount(wikiId)).toBe(changes)
     const referenced = new Set((await readManifest(wikiId)).flatMap((e) => [e.hash!, ...e.assets]))
     const orphans = (await blobStore.list(wikiId)).filter((b) => !referenced.has(b.name))
     expect(orphans.length).toBeGreaterThan(0)
     expect((await sourceStore.sweep([wikiId])).blobsDeleted).toBe(0) // too young
     expect((await sourceStore.sweep([wikiId], 0)).blobsDeleted).toBe(orphans.length)
 
+    // Crash after the files are written, before the change is recorded:
+    // the files are there, the row and the activity entry are not.
     await unlocked(wikiId)
+    const manifestBefore = (await readManifest(wikiId)).length
     await expect(
-      ingestUrl(wikiId, { url: `${BASE}/article/crash-2` }, { afterCommit: () => Promise.reject(new Error('crash')) }),
+      ingestUrl(wikiId, { url: `${BASE}/article/crash-2` }, { afterApply: () => Promise.reject(new Error('crash')) }),
     ).rejects.toThrow('crash')
     const entry = (await readManifest(wikiId)).at(-1)!
+    expect((await readManifest(wikiId)).length).toBe(manifestBefore + 1)
     expect(await sourceStore.get(wikiId, entry.id)).toBeNull()
+    expect(await changeCount(wikiId)).toBe(changes)
+    expect(journalFiles(wikiId)).toHaveLength(1)
+    // "Restart": the boot sweep records the change, the source sweep re-creates the row with its change.
+    const prepared = prepareSync()
+    expect((await sweepWikiData(prepared)).recorded).toBe(1)
+    expect(journalFiles(wikiId)).toEqual([])
+    expect(await changeCount(wikiId)).toBe(changes + 1)
     expect((await sourceStore.sweep([wikiId], 0)).rowsRecreated).toBe(1)
+    const [change] = await wikiAt(wikiId).activity({ limit: 1 })
+    expect(change!.details.sourceId).toBe(entry.id)
+    const { rows } = await db().query('select change_id from app.source where id = $1', [entry.id])
+    expect(rows[0].change_id).toBe(change!.id)
     expect(await sourceStore.get(wikiId, entry.id)).toMatchObject({ path: entry.path, title: 'Article crash-2' })
+
+    // Crash after the journal, before any file is written: replay writes them.
+    await unlocked(wikiId)
+    await expect(
+      ingestUrl(wikiId, { url: `${BASE}/article/crash-3` }, {
+        afterJournal: () => {
+          throw new Error('crash')
+        },
+      }),
+    ).rejects.toThrow('crash')
+    expect((await readManifest(wikiId)).length).toBe(manifestBefore + 1)
+    expect(existsSync(path.join(wikiPath(wikiId), 'raw/article-crash-3.md'))).toBe(false)
+    const again = prepareSync()
+    expect(again.replayed).toHaveLength(1)
+    expect((await read(wikiId, 'raw/article-crash-3.md'))!).toContain('# Article crash-3')
+    expect((await readManifest(wikiId)).length).toBe(manifestBefore + 2)
+    // Replaying twice is harmless.
+    expect(prepareSync().replayed).toHaveLength(1)
+    await sweepWikiData(again)
+    expect(journalFiles(wikiId)).toEqual([])
+    expect(await changeCount(wikiId)).toBe(changes + 2)
   })
 
-  it('AC14: repos get the reflog settings at create and from ensureSettings', async () => {
-    expect(git(wikiId, 'config', 'gc.reflogExpire').trim()).toBe('7.days')
-    expect(git(wikiId, 'config', 'gc.reflogExpireUnreachable').trim()).toBe('now')
-    git(wikiId, 'config', '--unset', 'gc.reflogExpire')
-    await wikiRepo.ensureSettings(wikiId)
-    expect(git(wikiId, 'config', 'gc.reflogExpire').trim()).toBe('7.days')
+  it('a wiki is a plain directory: no git, nothing hidden, the template files plus sources', async () => {
+    const files = await wikiAt(wikiId).tree()
+    expect(files).toEqual(expect.arrayContaining(['SCHEMA.md', 'index.md', 'raw/sources.json', 'wiki/welcome.md']))
+    expect(readdirSync(wikiPath(wikiId)).filter((n) => n.startsWith('.'))).toEqual([])
+    for (const f of files) expect(f === 'raw/sources.json' || f.endsWith('.md')).toBe(true)
+    const [created] = (await wikiAt(wikiId).activity({ limit: 200 })).filter((a) => a.kind === 'wiki.created')
+    expect(created).toMatchObject({ title: 'Create wiki from template Blank', files: expect.arrayContaining([{ path: 'SCHEMA.md', op: 'add' }]) })
   })
 
-  it('AC2: after 20 sources, git holds only markdown and the pack stays small', async () => {
+  it('AC2: after 20 sources, the wiki holds only markdown and the manifest', async () => {
     const id = await makeWiki('F3 size test')
-    let mdBytes = 0
     for (let i = 1; i <= 20; i++) {
       await unlocked(id)
-      const s = await ingestUrl(id, { url: `${BASE}/article/${i}` })
-      mdBytes += Buffer.byteLength((await wikiRepo.readFile(id, s.path))!)
+      await ingestUrl(id, { url: `${BASE}/article/${i}` })
     }
-    await unlocked(id)
-    const objects = git(id, 'rev-list', '--objects', '--all').trim().split('\n')
-    const rawPaths = new Set(objects.map((l) => l.split(' ')[1]).filter((p): p is string => !!p && p.startsWith('raw/')))
-    for (const p of rawPaths) expect(p === 'raw/sources.json' || p === 'raw/.gitkeep' || /^raw\/[a-z0-9-]+\.md$/.test(p)).toBe(true)
-    // No binary blobs: none contains a NUL byte.
-    const blobs = git(id, 'cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)').trim().split('\n')
-    for (const l of blobs.filter((x) => x.startsWith('blob '))) {
-      const sha = l.split(' ')[1]!
-      expect(execFileSync('git', ['--git-dir', repoPath(id), 'cat-file', 'blob', sha]).includes(0)).toBe(false)
+    const raw = (await wikiAt(id).tree()).filter((p) => p.startsWith('raw/'))
+    expect(raw).toHaveLength(21)
+    for (const p of raw) {
+      expect(p === 'raw/sources.json' || /^raw\/[a-z0-9-]+\.md$/.test(p)).toBe(true)
+      expect(readFileSync(path.join(wikiPath(id), p)).includes(0)).toBe(false)
     }
-    await wikiRepo.gc(id)
-    const sizePack = Number(/size-pack: (\d+)/.exec(git(id, 'count-objects', '-v'))![1]) * 1024
-    expect(sizePack).toBeLessThan(mdBytes * 2)
     expect((await sourceStore.list(id)).length).toBe(20)
+    expect(await changeCount(id)).toBe(21) // created + 20 sources
   }, 120_000)
 
-  it('AC15 and delete: delete waits for the lock; purge removes the blob prefix', async () => {
+  it('AC15 and delete: delete waits for the lease; purge removes the blob prefix', async () => {
     const id = await makeWiki('F3 purge test')
     await ingestUrl(id, { url: `${BASE}/article/purge` })
-    // While an ingest (or its background maintenance) holds the lock, delete refuses.
+    // While an ingest holds the lease, delete is busy; while a run does, run_active.
     await unlocked(id)
-    const release = tryLockWiki(id)!
-    await expectCode(wikiStore.remove(OWNER, id, 'F3 purge test'), 'run_active')
-    release()
-    await wikiStore.remove(OWNER, id, 'F3 purge test')
+    const ingestLease = await wikiAt(id).lock({ kind: 'ingest' })
+    await expectCode(wikis.remove(OWNER, id, 'F3 purge test'), 'busy')
+    await expectCode(ingestUrl(id, { url: `${BASE}/article/purge-2` }), 'busy')
+    await ingestLease.release()
+    const runLease = await wikiAt(id).lock({ kind: 'run' })
+    await expect(wikis.remove(OWNER, id, 'F3 purge test')).rejects.toMatchObject({ code: 'run_active', extra: { holder: 'run' } })
+    await expectCode(ingestUrl(id, { url: `${BASE}/article/purge-2` }), 'run_active')
+    // Rename only touches the row: allowed during a run.
+    await wikis.rename(OWNER, id, 'F3 purge test renamed')
+    await wikis.rename(OWNER, id, 'F3 purge test')
+    await runLease.release()
+    await wikis.remove(OWNER, id, 'F3 purge test')
     expect(existsSync(path.join(process.env.BLOB_DATA_DIR!, id))).toBe(true) // trash keeps blobs
-    await wikiStore.purge(id)
+    await wikis.purge(id)
     expect(existsSync(path.join(process.env.BLOB_DATA_DIR!, id))).toBe(false)
     expect(readdirSync(path.join(process.env.WIKI_DATA_DIR!, '.trash')).some((n) => n.startsWith(id))).toBe(false)
   })

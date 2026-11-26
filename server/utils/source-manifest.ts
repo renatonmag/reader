@@ -1,6 +1,6 @@
 // The source manifest, `raw/sources.json` (F3): one entry per source, one
 // entry per line, appended at the end, keys in a fixed order. Adding a source
-// changes one line, so git packs each version as a small delta.
+// changes one line, so diffs and the append-only check stay simple.
 // Plain TS (no Nitro auto-imports).
 import { z } from 'zod'
 

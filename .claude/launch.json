@@ -69,6 +69,22 @@
       ],
       "port": 3006,
       "autoPort": false
+    },
+    {
+      "name": "dev-supabase-local-3007",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "NUXT_IGNORE_LOCK=1",
+        "BETTER_AUTH_URL=http://localhost:3007",
+        "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres",
+        "npx",
+        "nuxt",
+        "dev",
+        "--port",
+        "3007"
+      ],
+      "port": 3007,
+      "autoPort": false
     }
   ]
 }

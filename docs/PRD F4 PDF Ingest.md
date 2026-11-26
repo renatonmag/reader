@@ -2,6 +2,9 @@
 
 Nov 26, 2026 · @Renato Magalhães · Parent: [PRD LLM Wiki Agent](./PRD%20LLM%20Wiki%20Agent.md) · Depends on: [F3 URL Ingest](./PRD%20F3%20URL%20Ingest.md) · Priority: P0
 
+
+> **Storage changed (Nov 27, 2026).** [Wiki Storage Without Git](./PRD%20Wiki%20Storage%20Without%20Git.md) removed git. A source is now one *change* (markdown + manifest line) applied by the wiki library, recorded as a `source.added` row in `app.wiki_activity`; the commit-message trailers became that row's `details`, `app.source.commit_sha` became `change_id`, the per-wiki lock is a lease in `app.wiki_lock`, and background `git maintenance` is gone. The progress step `commit` is now `save`. The rest of this PRD (PDF handling, conversion, blobs, dedup, errors) is unchanged.
+
 ## Overview
 
 F4 is the second way a source gets into a wiki. The owner drops a PDF on the agent panel, or picks one from disk. The file is uploaded and stored in the blob store by its hash. The server pulls out its text and turns it into structured markdown, with headings, paragraphs, lists and page markers. The markdown is committed to `raw/` with a new line in `raw/sources.json`, the same way F3 does it for a URL.

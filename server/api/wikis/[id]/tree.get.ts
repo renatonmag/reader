@@ -1,5 +1,5 @@
-/** F2.7: every file path on `main`. */
+/** F2.7: every file path in the wiki. */
 export default defineWikiHandler(async (event, ownerId) => {
-  const wiki = await wikiStore.get(ownerId, getRouterParam(event, 'id')!)
-  return { paths: await wikiRepo.listTree(wiki.id) }
+  const wiki = await wikis.open(ownerId, getRouterParam(event, 'id')!)
+  return { paths: await wiki.tree() }
 })

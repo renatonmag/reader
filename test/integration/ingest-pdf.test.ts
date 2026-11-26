@@ -1,7 +1,6 @@
 // F4 acceptance criteria, driven through `stagePdf` / `ingestPdf` with temp
 // WIKI_DATA_DIR and BLOB_DATA_DIR and the local Supabase Postgres. PDFs are
 // built with test/helpers/make-pdf.ts. Needs `npm run db:start` and the migrations.
-import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,11 +14,9 @@ process.env.WIKI_DATA_DIR = path.join(tmp, 'wikis')
 process.env.BLOB_DATA_DIR = path.join(tmp, 'blobs')
 
 const { getPool, closePool } = await import('../../server/utils/db')
-const { wikiRepo, repoPath } = await import('../../server/utils/wiki-repo')
-const { wikiStore } = await import('../../server/utils/wikis')
+const { wikis, wikiAt, prepareSync } = await import('../../server/lib/wiki')
 const { blobStore, ensureBlobStoreReadySync, sha256 } = await import('../../server/utils/blob-store')
 const { sourceStore, readManifest, servableBlob } = await import('../../server/utils/sources')
-const { isWikiLocked } = await import('../../server/utils/wiki-locks')
 const { ingestPdf, stagePdf, PDF_LIMITS } = await import('../../server/utils/ingest/pdf')
 
 const OWNER = 'f4testowner0'
@@ -37,26 +34,27 @@ const textPdf = (tag: string, pages = 1) =>
   })
 
 async function makeWiki(name: string) {
-  const w = await wikiStore.create(
-    OWNER,
-    { name, template: 'blank' },
-    () => [
+  const w = await wikis.create(OWNER, {
+    name,
+    template: 'blank',
+    templateName: 'Blank',
+    files: [
       { path: 'SCHEMA.md', content: '# Schema\n' },
       { path: 'index.md', content: '# Index\n' },
-      { path: 'raw/.gitkeep', content: '' },
+      { path: 'raw/sources.json', content: '[]\n' },
     ],
-    'Create wiki from template Blank',
-  )
+  })
   return w.id
 }
 
-const git = (id: string, ...args: string[]) =>
-  execFileSync('git', ['--git-dir', repoPath(id), ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
-const head = (id: string) => git(id, 'rev-parse', 'refs/heads/main').trim()
+const read = (id: string, p: string) => wikiAt(id).read(p)
+/** Activity rows of a wiki: one per change (and lifecycle event). */
+const changeCount = async (id: string) =>
+  Number((await db().query('select count(*) from app.wiki_activity where wiki_id = $1', [id])).rows[0].count)
 const rowCount = async (id: string) => Number((await db().query('select count(*) from app.source where wiki_id = $1', [id])).rows[0].count)
 
 async function unlocked(id: string) {
-  for (let i = 0; i < 400 && isWikiLocked(id); i++) await new Promise((r) => setTimeout(r, 25))
+  for (let i = 0; i < 400 && (await wikiAt(id).holder()); i++) await new Promise((r) => setTimeout(r, 25))
 }
 
 async function expectCode(p: Promise<unknown>, code: string) {
@@ -76,7 +74,7 @@ const defaults = { ...PDF_LIMITS }
 
 beforeAll(async () => {
   ensureBlobStoreReadySync()
-  wikiRepo.ensureReadySync()
+  prepareSync()
   await db().query(`delete from app."user" where id = $1`, [OWNER])
   await db().query(`insert into app."user" (id, name, email, "emailVerified") values ($1, 'F4 test', 'f4-test@localhost', true)`, [OWNER])
   wikiId = await makeWiki('F4 test wiki')
@@ -94,9 +92,9 @@ afterAll(async () => {
 })
 
 describe('F4 ingest from PDF upload', () => {
-  it('AC1–2: one commit with the markdown and one manifest line; the PDF byte for byte in the blob store', async () => {
+  it('AC1–2: one change with the markdown and one manifest line; the PDF byte for byte in the blob store', async () => {
     const bytes = paper()
-    const before = head(wikiId)
+    const before = await changeCount(wikiId)
     const staged = await stagePdf(wikiId, bytes)
     expect(staged).toEqual({ original: `${sha256(bytes)}.pdf`, bytes: bytes.length })
     // Staged, not yet named by any manifest: not servable.
@@ -105,22 +103,24 @@ describe('F4 ingest from PDF upload', () => {
     const src = await ingestPdf(wikiId, { original: staged.original, filename: 'reading-pdfs.pdf', instruction: 'focus on method' })
     expect(src).toMatchObject({ kind: 'pdf', path: 'raw/reading-pdfs-into-a-wiki.md', title: 'Reading PDFs Into a Wiki', pageCount: 2, original: staged.original, siteName: 'Ada Example', imageCount: 0 })
 
-    const after = head(wikiId)
-    expect(git(wikiId, 'rev-parse', `${after}^`).trim()).toBe(before)
-    expect(git(wikiId, 'diff', '--name-status', before, after).trim().split('\n').sort()).toEqual([
-      'A\traw/reading-pdfs-into-a-wiki.md',
-      'A\traw/sources.json',
-    ])
-    expect(git(wikiId, 'log', '-1', '--format=%B', after)).toMatch(
-      /^Add source: Reading PDFs Into a Wiki\n\nSource-Id: [a-z0-9]{12}\nKind: pdf\nPath: raw\/reading-pdfs-into-a-wiki\.md\nOriginal: [0-9a-f]{64}\.pdf\nFilename: reading-pdfs\.pdf\nPages: 2 \(0 without text\)\n/,
-    )
+    expect(await changeCount(wikiId)).toBe(before + 1)
+    const [change] = await wikiAt(wikiId).activity({ limit: 1 })
+    expect(change).toMatchObject({
+      kind: 'source.added',
+      title: 'Add source: Reading PDFs Into a Wiki',
+      details: { sourceId: src.id, kind: 'pdf', path: 'raw/reading-pdfs-into-a-wiki.md', original: staged.original, filename: 'reading-pdfs.pdf', pages: 2, pagesWithoutText: 0, instruction: 'focus on method' },
+      files: [
+        { path: 'raw/reading-pdfs-into-a-wiki.md', op: 'add' },
+        { path: 'raw/sources.json', op: 'update' },
+      ],
+    })
 
     const [entry] = await readManifest(wikiId)
     expect(entry).toMatchObject({ kind: 'pdf', hash: staged.original, assets: [], title: 'Reading PDFs Into a Wiki' })
     expect(entry!.url).toBeUndefined()
     expect(Buffer.compare((await blobStore.get(wikiId, staged.original))!, bytes)).toBe(0)
 
-    const md = (await wikiRepo.readFile(wikiId, src.path))!
+    const md = (await read(wikiId, src.path))!
     expect(md).toMatch(/^---\nsource_id: "[a-z0-9]{12}"\nkind: "pdf"\ntitle: "Reading PDFs Into a Wiki"\nfilename: "reading-pdfs\.pdf"\nauthor: "Ada Example"\npublished: "2026-03-12"\nlang: "en"\nadded_at: "[^"]+"\npages: 2\nword_count: \d+\nsnapshot_of: null\n---\n\n# Reading PDFs Into a Wiki\n\n\[Page 1\]\(#page-1\)\n/)
     expect(md.match(/^\[Page \d+\]\(#page-\d+\)$/gm)).toEqual(['[Page 1](#page-1)', '[Page 2](#page-2)'])
     expect(md).toContain('## 2 Method')
@@ -132,32 +132,26 @@ describe('F4 ingest from PDF upload', () => {
 
     // Now listed in the manifest: servable as a PDF.
     expect((await servableBlob(wikiId, staged.original))?.ext).toBe('pdf')
-    const row = (await db().query('select instruction, page_count from app.source where id = $1', [src.id])).rows[0]
-    expect(row).toEqual({ instruction: 'focus on method', page_count: 2 })
+    const row = (await db().query('select instruction, page_count, change_id from app.source where id = $1', [src.id])).rows[0]
+    expect(row).toEqual({ instruction: 'focus on method', page_count: 2, change_id: change!.id })
   })
 
   it('AC3: a PDF with an outline gets its headings from it', async () => {
     const src = await addPdf(wikiId, makePdf(PDF_FIXTURES['report-outline']!.spec()), 'brief_q3_final.pdf')
     // The metadata title is junk ("Microsoft Word - …"), so page 1's largest text is the title.
     expect(src.title).toBe('Quarterly Market Brief')
-    const md = (await wikiRepo.readFile(wikiId, src.path))!
+    const md = (await read(wikiId, src.path))!
     expect(md).toContain('## Overview of the market')
     expect(md).toContain('### Pricing')
     expect(md).toContain('## Competitors')
   })
 
-  it('AC4: after several PDF ingests, git holds only markdown under raw/ and no large blob', async () => {
+  it('AC4: after several PDF ingests, the wiki holds only markdown under raw/; PDFs are in the blob store', async () => {
     const id = await makeWiki('F4 storage test')
-    let mdBytes = 0
-    for (let i = 0; i < 6; i++) {
-      const src = await addPdf(id, textPdf(`batch${i}`, 3), `batch-${i}.pdf`)
-      mdBytes += Buffer.byteLength((await wikiRepo.readFile(id, src.path))!)
-    }
-    const paths = git(id, 'rev-list', '--objects', '--all').split('\n').map((l) => l.split(' ')[1]).filter(Boolean)
-    expect(paths.filter((p) => p!.startsWith('raw/') && !p!.endsWith('.md') && p !== 'raw/sources.json' && p !== 'raw/.gitkeep')).toEqual([])
-    const sizes = git(id, 'cat-file', '--batch-all-objects', '--batch-check=%(objectsize)').trim().split('\n').map(Number)
-    expect(Math.max(...sizes)).toBeLessThan(2 * 1024 * 1024)
-    expect(mdBytes).toBeGreaterThan(0)
+    for (let i = 0; i < 6; i++) await addPdf(id, textPdf(`batch${i}`, 3), `batch-${i}.pdf`)
+    const raw = (await wikiAt(id).tree()).filter((p) => p.startsWith('raw/'))
+    expect(raw.filter((p) => p !== 'raw/sources.json' && !p.endsWith('.md'))).toEqual([])
+    expect(raw).toHaveLength(7)
     expect((await blobStore.list(id)).filter((b) => b.name.endsWith('.pdf'))).toHaveLength(6)
   }, 60_000)
 
@@ -176,7 +170,7 @@ describe('F4 ingest from PDF upload', () => {
   })
 
   it('AC6: scanned, encrypted, damaged and fake PDFs fail clearly and leave nothing behind', async () => {
-    const before = head(wikiId)
+    const before = await changeCount(wikiId)
     const rows = await rowCount(wikiId)
     const scanned = makePdf({ pages: [[], [], []], imagePages: [1, 2, 3] })
     const encrypted = readFileSync(path.resolve('test/fixtures/ingest/pdf/encrypted.pdf'))
@@ -191,7 +185,7 @@ describe('F4 ingest from PDF upload', () => {
       await unlocked(wikiId)
     }
     await expectCode(stagePdf(wikiId, Buffer.from('<!doctype html><html><body>not a pdf</body></html>')), 'not_a_pdf')
-    expect(head(wikiId)).toBe(before)
+    expect(await changeCount(wikiId)).toBe(before)
     expect(await rowCount(wikiId)).toBe(rows)
   })
 
@@ -229,14 +223,14 @@ describe('F4 ingest from PDF upload', () => {
     expect(worstLag).toBeLessThan(200)
   }, 30_000)
 
-  it('AC10: cancelling during conversion commits nothing; converting again needs no new upload', async () => {
-    const before = head(wikiId)
+  it('AC10: cancelling during conversion changes nothing; converting again needs no new upload', async () => {
+    const before = await changeCount(wikiId)
     const { original } = await stagePdf(wikiId, textPdf('cancel', 20))
     const abort = new AbortController()
     await expect(
       ingestPdf(wikiId, { original, filename: 'cancel.pdf' }, { signal: abort.signal, onProgress: (p) => p.step === 'pages' && abort.abort() }),
     ).rejects.toMatchObject({ code: 'cancelled' })
-    expect(head(wikiId)).toBe(before)
+    expect(await changeCount(wikiId)).toBe(before)
     await unlocked(wikiId)
     const src = await ingestPdf(wikiId, { original, filename: 'cancel.pdf' })
     expect(src.pageCount).toBe(20)

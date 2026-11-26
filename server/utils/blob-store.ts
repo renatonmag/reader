@@ -1,4 +1,4 @@
-// Content-addressed storage for what doesn't belong in git (F3): original
+// Content-addressed storage for what doesn't belong in the wiki directory (F3): original
 // source files and images. Keys are `<wikiId>/<sha256>.<ext>`, so a stored
 // file can't change without getting a new key.
 //

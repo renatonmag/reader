@@ -8,7 +8,7 @@ import { PDF_LIMITS, readUpload, stagePdf } from '../../../utils/ingest/pdf'
  * without a CORS preflight, which the server never allows.
  */
 export default defineWikiHandler(async (event, ownerId) => {
-  const wiki = await wikiStore.get(ownerId, getRouterParam(event, 'id')!)
+  const { wiki } = await wikis.open(ownerId, getRouterParam(event, 'id')!)
   const type = (getRequestHeader(event, 'content-type') ?? '').split(';')[0]!.trim().toLowerCase()
   if (type !== 'application/pdf') throw new WikiError(415, 'not_a_pdf', 'This file isn’t a PDF.', 'file')
   const tooLarge = () => new WikiError(413, 'too_large', 'This PDF is over 50 MB.', 'file')

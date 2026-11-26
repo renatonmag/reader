@@ -2,7 +2,7 @@
 //
 //   npm run wiki:restore -- <id or slug>
 import { closePool } from '../server/utils/db'
-import { WikiError, wikiStore } from '../server/utils/wikis'
+import { WikiError, wikis } from '../server/lib/wiki'
 
 const target = process.argv[2]
 if (!target) {
@@ -11,7 +11,7 @@ if (!target) {
 }
 
 try {
-  const wiki = await wikiStore.restore(target)
+  const wiki = await wikis.restore(target)
   console.log(`Restored "${wiki.name}" (${wiki.id}) at /w/${wiki.slug}`)
 } catch (e) {
   console.error(e instanceof WikiError ? e.message : e)

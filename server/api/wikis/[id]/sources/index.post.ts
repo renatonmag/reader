@@ -37,7 +37,7 @@ const ingest = (wikiId: string, input: Body, opts: Parameters<typeof ingestUrl>[
  * finished.
  */
 export default defineWikiHandler(async (event, ownerId) => {
-  const wiki = await wikiStore.get(ownerId, getRouterParam(event, 'id')!)
+  const { wiki } = await wikis.open(ownerId, getRouterParam(event, 'id')!)
   const input = await readValidBody(event, body)
 
   if (!(getRequestHeader(event, 'accept') ?? '').includes('text/event-stream')) {

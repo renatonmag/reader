@@ -2,6 +2,9 @@
 
 Nov 26, 2026 · @Renato Magalhães · Parent: [PRD LLM Wiki Agent](./PRD%20LLM%20Wiki%20Agent.md) · Depends on: [F2 Wiki Lifecycle](./PRD%20F2%20Wiki%20Lifecycle.md) · Follows: [Shrinking the wiki git object store](./Shrinking%20the%20wiki%20git%20object%20store.md) · Priority: P0
 
+
+> **Storage changed (Nov 27, 2026).** [Wiki Storage Without Git](./PRD%20Wiki%20Storage%20Without%20Git.md) removed git. A source is now one *change* (markdown + manifest line) applied by the wiki library, recorded as a `source.added` row in `app.wiki_activity`; the commit-message trailers became that row's `details`, `app.source.commit_sha` became `change_id`, the per-wiki lock is a lease in `app.wiki_lock`, and background `git maintenance` is gone. The progress step `commit` is now `save`. The rest of this PRD (URL handling, conversion, blobs, dedup, errors) is unchanged.
+
 ## Overview
 
 F3 is the first way a source gets into a wiki. The owner pastes a URL into the agent panel. The server fetches the page, pulls out the article, converts it to clean markdown, and downloads its images. The markdown is committed to the wiki's `raw/` folder, together with a new entry in the source manifest `raw/sources.json`. The fetched HTML and the images go to a content-addressed **blob store** outside git.

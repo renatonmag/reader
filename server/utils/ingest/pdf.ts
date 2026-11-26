@@ -2,15 +2,15 @@
 //   1. `stagePdf`: the upload's bytes are checked and stored in the blob store
 //      as `<sha256>.pdf`. Nothing names the blob yet, so it's "staged".
 //   2. `ingestPdf`: the staged PDF is read in a worker (pdf-reader.ts),
-//      converted (pdf-convert.ts), and committed with its manifest line.
+//      converted (pdf-convert.ts), and saved with its manifest line.
 // The API routes call these today; F6's worker can call them unchanged.
 import type { SourceSummary } from '../../../shared/types'
 import { BLOB_NAME, blobName, blobStore } from '../blob-store'
 import { newSourceId, readManifest, sourceSlug, sourceStore } from '../sources'
-import { WikiError } from '../wikis'
+import { WikiError } from '../../lib/wiki'
 import { convertPdf } from './pdf-convert'
 import { readPdf } from './pdf-reader'
-import { duplicateError, frontMatter, isoSeconds, sourceCommitMessage, startIngest, type IngestOptions } from './source-commit'
+import { duplicateError, frontMatter, isoSeconds, sourceActivityTitle, sourceDetails, startIngest, type IngestOptions } from './session'
 
 export const PDF_LIMITS = {
   bytes: 50 * 1024 * 1024,
@@ -83,7 +83,7 @@ export interface IngestPdfInput {
   allowDuplicate?: boolean
 }
 
-/** A file name fit for front matter and a commit message: no control characters, at most 200 characters. */
+/** A file name fit for front matter and the activity log: no control characters, at most 200 characters. */
 export function cleanFilename(name: string) {
   const s = name
     .replace(/[\u0000-\u001f\u007f]/g, '')
@@ -109,7 +109,7 @@ export async function ingestPdf(wikiId: string, input: IngestPdfInput, opts: Ing
   const earlier = await sourceStore.findByOriginal(wikiId, original)
   if (earlier && !input.allowDuplicate) throw duplicateError(earlier, 'file')
 
-  const session = startIngest(wikiId, PDF_LIMITS.budgetMs, () => new WikiError(504, 'timeout', 'This PDF took too long to convert.'), opts.signal)
+  const session = await startIngest(wikiId, PDF_LIMITS.budgetMs, () => new WikiError(504, 'timeout', 'This PDF took too long to convert.'), opts.signal)
   try {
     // Only this wiki's prefix: a hash from another wiki is not found.
     const bytes = await blobStore.get(wikiId, original)
@@ -171,8 +171,8 @@ export async function ingestPdf(wikiId: string, input: IngestPdfInput, opts: Ing
     await opts.afterBlobs?.()
     session.checkAborted()
 
-    opts.onProgress?.({ step: 'commit' })
-    return await session.commit(
+    opts.onProgress?.({ step: 'save' })
+    return await session.add(
       {
         entry: {
           id,
@@ -185,15 +185,15 @@ export async function ingestPdf(wikiId: string, input: IngestPdfInput, opts: Ing
           ...(snapshotOf ? { snapshot_of: snapshotOf } : {}),
         },
         markdown,
-        message: sourceCommitMessage(doc.title, [
-          ['Source-Id', id],
-          ['Kind', 'pdf'],
-          ['Path', `raw/${slug}.md`],
-          ['Original', original],
-          ['Filename', filename],
-          ['Pages', `${raw.numPages} (${doc.pagesWithoutText.length} without text)`],
-          ['Snapshot-Of', snapshotOf],
-        ]),
+        title: sourceActivityTitle(doc.title),
+        details: sourceDetails({
+          original,
+          filename,
+          pages: raw.numPages,
+          pagesWithoutText: doc.pagesWithoutText.length,
+          instruction,
+          snapshotOf,
+        }),
         row: {
           original,
           title: doc.title,
@@ -208,9 +208,9 @@ export async function ingestPdf(wikiId: string, input: IngestPdfInput, opts: Ing
         },
       },
       now,
-      opts.afterCommit,
+      opts,
     )
   } finally {
-    session.end()
+    await session.end()
   }
 }

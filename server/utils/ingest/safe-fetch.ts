@@ -5,7 +5,7 @@
 import dns from 'node:dns'
 import net from 'node:net'
 import { Agent, fetch as undiciFetch } from 'undici'
-import { WikiError } from '../wikis'
+import { WikiError } from '../../lib/wiki'
 
 const blocked = new net.BlockList()
 for (const [a, p] of [

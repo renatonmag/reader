@@ -1,7 +1,7 @@
 // Glue between the wiki routes and h3: auth, body validation, error shape.
 import type { H3Event, EventHandlerRequest } from 'h3'
 import { z } from 'zod'
-import { WikiError } from './wikis'
+import { WikiError } from '../lib/wiki'
 
 /** Error bodies look like `{ data: { error, message, field? } }`. */
 export function httpError(status: number, error: string, message: string, field?: string, extra?: Record<string, unknown>) {

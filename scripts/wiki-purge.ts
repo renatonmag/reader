@@ -1,5 +1,5 @@
 // Permanently removes wikis deleted more than 30 days ago (F2.11): their
-// trashed repos and their rows. Run by hand or from cron until pg-boss exists.
+// trashed directories, blobs and rows. Run by hand or from cron until pg-boss exists.
 //
 //   npm run wiki:purge                 # lists what it will remove, asks to confirm
 //   npm run wiki:purge -- --yes        # no prompt (for cron)
@@ -8,7 +8,7 @@
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
 import { closePool } from '../server/utils/db'
-import { TRASH_DAYS, wikiStore } from '../server/utils/wikis'
+import { TRASH_DAYS, wikis } from '../server/lib/wiki'
 
 const { values } = parseArgs({
   options: {
@@ -25,7 +25,7 @@ if (!Number.isInteger(days) || days < 0) {
 }
 
 try {
-  const expired = await wikiStore.expired(days)
+  const expired = await wikis.expired(days)
   if (!expired.length) {
     console.log(`No wikis deleted more than ${days} days ago.`)
   } else {
@@ -39,7 +39,7 @@ try {
         rl.close()
       }
       if (ok) {
-        for (const w of expired) await wikiStore.purge(w.id)
+        for (const w of expired) await wikis.purge(w.id)
         console.log(`Removed ${expired.length}.`)
       } else {
         console.log('Nothing removed.')

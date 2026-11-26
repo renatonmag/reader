@@ -1,24 +1,29 @@
+import { prepareSync, sweepWikiData, wikiDirIds, wikis } from '../lib/wiki'
 import { ensureBlobStoreReadySync } from '../utils/blob-store'
 import { assertIngestEnvSafe } from '../utils/ingest/safe-fetch'
 import { sourceStore } from '../utils/sources'
-import { wikiRepo } from '../utils/wiki-repo'
-import { wikiStore } from '../utils/wikis'
 
-// F2/F3: fail at boot if git, the data dir or the blob dir is missing, then
-// sweep leftovers from crashes (F2.14, F3.16), log repos and rows that don't
-// match, and give older repos the settings that keep them small (F3.14).
+// Fail at boot if the data dir or the blob dir is unusable, or old git repos
+// are still there. Before any request: finish changes a crash interrupted
+// (their files). Then, in the background: record those changes, drop stale
+// run stages and leases, report wiki directories and rows that don't match,
+// and sweep sources (F3.16).
 export default defineNitroPlugin(() => {
-  wikiRepo.ensureReadySync()
+  const prepared = prepareSync()
   ensureBlobStoreReadySync()
   assertIngestEnvSafe()
+  if (prepared.unreadable.length) console.warn(`[wiki] Unreadable journal files (left in place): ${prepared.unreadable.join(', ')}`)
   void (async () => {
     try {
-      const ids = await wikiRepo.sweep()
-      const { reposWithoutRow, rowsWithoutRepo } = await wikiStore.orphans(ids)
-      if (reposWithoutRow.length) console.warn(`[wiki] Repos with no wiki row (left in place): ${reposWithoutRow.join(', ')}`)
-      if (rowsWithoutRepo.length) console.warn(`[wiki] Wikis whose repo is missing: ${rowsWithoutRepo.join(', ')}`)
-      for (const id of ids) await wikiRepo.ensureSettings(id).catch((e) => console.warn(`[wiki] Settings for ${id}:`, e))
-      const live = (await wikiStore.liveIds()).filter((id) => ids.includes(id))
+      const { recorded, stagesRemoved } = await sweepWikiData(prepared)
+      if (recorded) console.warn(`[wiki] Finished ${recorded} interrupted changes.`)
+      if (stagesRemoved) console.warn(`[wiki] Removed ${stagesRemoved} stale run stages.`)
+      for (const f of prepared.failed) console.error(`[wiki] Could not finish change ${f.id}:`, f.error)
+      const ids = wikiDirIds()
+      const { dirsWithoutRow, rowsWithoutDir } = await wikis.orphans(ids)
+      if (dirsWithoutRow.length) console.warn(`[wiki] Wiki directories with no row (left in place): ${dirsWithoutRow.join(', ')}`)
+      if (rowsWithoutDir.length) console.warn(`[wiki] Wikis whose directory is missing: ${rowsWithoutDir.join(', ')}`)
+      const live = (await wikis.liveIds()).filter((id) => ids.includes(id))
       const { blobsDeleted, rowsRecreated } = await sourceStore.sweep(live)
       if (blobsDeleted) console.warn(`[sources] Deleted ${blobsDeleted} unreferenced blobs.`)
       if (rowsRecreated) console.warn(`[sources] Re-created ${rowsRecreated} source rows from manifests.`)

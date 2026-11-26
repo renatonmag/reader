@@ -1,11 +1,11 @@
 // F3: a URL becomes a source. Fetch (SSRF-guarded) → extract → convert →
-// images → blobs → one commit on main → row → background maintenance.
+// images → blobs → one change (markdown + manifest line) with its row.
 // The API route calls this today; F6's worker can call it unchanged.
 import type { IngestProgress, SourceSummary } from '../../../shared/types'
 import { blobName, blobStore } from '../blob-store'
 import { readManifest, sourceSlug, sourceStore, newSourceId } from '../sources'
-import { WikiError } from '../wikis'
-import { duplicateError, frontMatter, isoSeconds, sourceCommitMessage, startIngest, type IngestOptions } from './source-commit'
+import { WikiError } from '../../lib/wiki'
+import { duplicateError, frontMatter, isoSeconds, sourceActivityTitle, sourceDetails, startIngest, type IngestOptions } from './session'
 import { canonicalForm, extractHtml, extractText, normalizeUrl, tidy, type Extracted } from './convert'
 import { sniffImage } from './images'
 import { checkUrl, safeFetch, timeoutError } from './safe-fetch'
@@ -127,7 +127,7 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
   if (earlier && !input.allowDuplicate) throw duplicateError(earlier, 'url')
 
   // One deadline for everything; the client going away aborts too.
-  const session = startIngest(wikiId, LIMITS.budgetMs, timeoutError, opts.signal)
+  const session = await startIngest(wikiId, LIMITS.budgetMs, timeoutError, opts.signal)
   const { signal, checkAborted } = session
 
   try {
@@ -215,21 +215,20 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
     await opts.afterBlobs?.()
     checkAborted()
 
-    opts.onProgress?.({ step: 'commit' })
+    opts.onProgress?.({ step: 'save' })
     const assets = images.saved.map((s) => s.name)
-    const message = sourceCommitMessage(meta.title, [
-      ['Source-Id', id],
-      ['Kind', 'url'],
-      ['Path', `raw/${slug}.md`],
-      ['Url', submitted.href],
-      ['Original', originalName],
-      ['Images', `${assets.length} saved, ${images.skipped} skipped`],
-      ['Snapshot-Of', snapshotOf],
-    ])
+    const details = sourceDetails({
+      url: submitted.href,
+      original: originalName,
+      imagesSaved: assets.length,
+      imagesSkipped: images.skipped,
+      instruction,
+      snapshotOf,
+    })
 
-    // Past this point the commit happens even if the client goes away: the
-    // source is consistent and complete, so there's nothing to roll back.
-    return await session.commit(
+    // Past this point the source is saved even if the client goes away: it's
+    // consistent and complete, so there's nothing to roll back.
+    return await session.add(
         {
           entry: {
             id,
@@ -243,7 +242,8 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
             ...(snapshotOf ? { snapshot_of: snapshotOf } : {}),
           },
           markdown,
-          message,
+          title: sourceActivityTitle(meta.title),
+          details,
           row: {
             original: originalName,
             title: meta.title,
@@ -257,9 +257,9 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
           },
         },
       now,
-      opts.afterCommit,
+      opts,
     )
   } finally {
-    session.end()
+    await session.end()
   }
 }

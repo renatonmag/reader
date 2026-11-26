@@ -8,6 +8,8 @@ F2 introduces the wiki itself. Today the app has no notion of a wiki: notes live
 
 Every later feature builds on what F2 creates: ingest (F3–F6) writes into the repo, review (F7) works on its branches, the reader (F8) renders it, export (F12) zips it.
 
+> **Storage replaced (Nov 27, 2026).** [Wiki Storage Without Git](./PRD%20Wiki%20Storage%20Without%20Git.md) replaced the git repos below with a plain folder per wiki at `<WIKI_DATA_DIR>/<id>/`, written only through the wiki library in `server/lib/wiki/`, with an activity log and a lease in Postgres. `wiki-repo.ts` is gone. The lifecycle (create, rename, delete, trash, restore, purge, slugs, templates) works as described here; wherever this PRD says repo, commit or git, read wiki folder, change and activity log.
+
 **Storage decision (resolves the parent PRD's first open question).** Each wiki is a **bare git repo on a server volume**, and its metadata is a row in Postgres.
 
 | Concern | Lives in | Why |

@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitest/config'
 
 // Server-side tests (F3). Integration tests need the local Supabase stack
-// (`npm run db:start` + `npx supabase migration up`) and the `git` binary.
+// (`npm run db:start` + `npx supabase migration up`).
 export default defineConfig({
   test: {
     environment: 'node',

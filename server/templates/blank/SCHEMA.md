@@ -60,7 +60,7 @@ Body, in the sections the page type asks for.
 - Prefer editing an existing page over creating a near-duplicate. Search first.
 - Keep the summary paragraph true after every edit.
 - Update `updated:` and `sources:` in the front matter on every change.
-- After a run, `index.md` lists every page with a one-line summary, and the run summary says what changed and why; it becomes the run's commit message.
+- After a run, `index.md` lists every page with a one-line summary, and the run summary says what changed and why; it becomes the run's entry in the activity log.
 
 ## Never
 

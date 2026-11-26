@@ -4,7 +4,7 @@
  * before uploading a PDF (F4.10).
  */
 export default defineWikiHandler(async (event, ownerId) => {
-  const wiki = await wikiStore.get(ownerId, getRouterParam(event, 'id')!)
+  const { wiki } = await wikis.open(ownerId, getRouterParam(event, 'id')!)
   const original = getQuery(event).original
   if (typeof original === 'string') {
     if (!/^[0-9a-f]{64}\.pdf$/.test(original)) return []

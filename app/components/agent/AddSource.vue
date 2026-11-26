@@ -64,8 +64,8 @@ const stepText = computed(() => {
       return p.detail && !p.detail.startsWith('0 ') ? `Reading page ${p.detail}…` : 'Reading pages…'
     case 'build':
       return 'Building markdown…'
-    case 'commit':
-      return 'Committing…'
+    case 'save':
+      return 'Saving…'
   }
   return ''
 })

@@ -110,7 +110,34 @@ export interface SourceSummary {
 
 /** A step of `POST /api/wikis/:id/sources`, streamed over SSE. */
 export interface IngestProgress {
-  /** F3: fetch, extract, images. F4: upload (client side only), open, pages, build. Both: commit. */
-  step: 'fetch' | 'extract' | 'images' | 'upload' | 'open' | 'pages' | 'build' | 'commit'
+  /** F3: fetch, extract, images. F4: upload (client side only), open, pages, build. Both: save. */
+  step: 'fetch' | 'extract' | 'images' | 'upload' | 'open' | 'pages' | 'build' | 'save'
   detail?: string
+}
+
+/** Who holds a wiki's lease (one writer at a time). */
+export type LockHolderKind = 'ingest' | 'run' | 'edit'
+
+export type ActivityKind =
+  | 'wiki.created'
+  | 'wiki.renamed'
+  | 'wiki.deleted'
+  | 'wiki.restored'
+  | 'source.added'
+  | 'run.applied'
+  | 'run.discarded'
+  | 'page.edited'
+
+export type ActivityActor = 'owner' | 'ingest' | 'agent' | 'system'
+
+/** One row of a wiki's activity log: one change, or one lifecycle event. */
+export interface ActivityEntry {
+  id: string
+  wikiId: string
+  at: string
+  kind: ActivityKind
+  actor: ActivityActor
+  title: string
+  details: Record<string, unknown>
+  files: { path: string; op: 'add' | 'update' | 'delete' }[]
 }
