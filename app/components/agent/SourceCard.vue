@@ -1,0 +1,32 @@
+<script setup lang="ts">
+// The result of adding a source (F3.11). With F6 this becomes the start of the agent run.
+import { FileTextIcon } from '@lucide/vue'
+import type { SourceSummary } from '~~/shared/types'
+
+const props = defineProps<{ source: SourceSummary }>()
+defineEmits<{ open: [path: string] }>()
+
+const site = computed(() => {
+  if (props.source.siteName) return props.source.siteName
+  try {
+    return props.source.url ? new URL(props.source.url).hostname : ''
+  } catch {
+    return ''
+  }
+})
+</script>
+
+<template>
+  <article class="flex flex-col gap-1 rounded-md border bg-background p-3 text-sm">
+    <button type="button" class="flex items-start gap-2 text-left font-medium hover:underline" @click="$emit('open', source.path)">
+      <FileTextIcon class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <span class="min-w-0">{{ source.title }}</span>
+    </button>
+    <p class="text-xs text-muted-foreground">
+      <span v-if="site">{{ site }} · </span>{{ source.wordCount.toLocaleString() }} words<span v-if="source.imageCount">
+        · {{ source.imageCount }} {{ source.imageCount === 1 ? 'image' : 'images' }}</span
+      >
+    </p>
+    <p class="text-xs text-muted-foreground">Agent ingest arrives with F6.</p>
+  </article>
+</template>

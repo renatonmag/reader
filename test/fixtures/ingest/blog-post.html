@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How Transformers Pay Attention | Example Blog</title>
+<link rel="canonical" href="https://example.com/blog/how-transformers-pay-attention">
+<meta property="og:site_name" content="Example Blog">
+<meta name="author" content="Jane Doe">
+<meta property="article:published_time" content="2026-10-02T09:30:00Z">
+<script>window.analytics = {};</script>
+</head>
+<body>
+<header><nav><a href="/">Home</a> <a href="/about">About</a> <a href="/subscribe">Subscribe</a></nav></header>
+<div class="cookie-banner">We use cookies. <button>Accept</button></div>
+<main>
+<article>
+<h1>How Transformers Pay Attention</h1>
+<p class="byline">By Jane Doe · October 2, 2026</p>
+<p>The transformer replaced recurrence with <em>attention</em>, a mechanism that lets every token look at every other token in a sequence at once. That single change made training parallel across a whole sequence, and it is the main reason models grew from millions to billions of parameters in a few years. This post walks through the idea from the ground up, with a small worked example and the numbers from the original paper.</p>
+<p>If you only remember one thing, remember that attention is a weighted average. Each token asks a question (its <strong>query</strong>), every token offers an answer key, and the weights come from how well the question matches each key. See <a href="#scaled-dot-product">the formula below</a> or jump to <a href="#results">the results</a>. There is also a <a href="/blog/positional-encoding">follow-up post on positional encoding</a> and a broken <a href="javascript:alert(1)">tracking link</a>.</p>
+<h2 id="scaled-dot-product">Scaled dot-product attention</h2>
+<p>Queries, keys and values are all linear projections of the same input. The score between a query and a key is their dot product, divided by the square root of the key dimension so that large dimensions don't push the softmax into regions with tiny gradients. The output is the softmax-weighted sum of the values. In code it is only a few lines, which is part of why it spread so quickly through the field.</p>
+<figure><img src="/img/attention-diagram.png" alt="Diagram of scaled dot-product attention"><figcaption>Figure 1: queries, keys and values.</figcaption></figure>
+<p>A logo we don't keep: <img src="/img/logo.svg" alt="Example Blog logo"></p>
+<h2>Multi-head attention</h2>
+<p>Instead of one attention function, the model runs several in parallel, each with its own projections, and concatenates the results. Different heads learn to track different relationships: one may follow syntax, another may follow coreference. The base model uses 8 heads with 64 dimensions each, so the total cost is similar to a single head with full dimension.</p>
+<h2 id="results">Results</h2>
+<table>
+<tr><td>Model</td><td>EN-DE BLEU</td><td>Training cost (FLOPs)</td></tr>
+<tr><td>Transformer (base)</td><td>27.3</td><td>3.3 × 10<sup>18</sup></td></tr>
+<tr><td>Transformer (big)</td><td>28.4</td><td>2.3 × 10<sup>19</sup></td></tr>
+</table>
+<p>The numbers above come from the WMT 2014 English-to-German task. Watch out for text like &lt;script&gt; in prose: it must stay text.</p>
+</article>
+</main>
+<aside><h3>Related posts</h3><ul><li><a href="/blog/rnn">RNNs, explained</a></li></ul></aside>
+<footer>© 2026 Example Blog · <a href="/privacy">Privacy</a></footer>
+</body>
+</html>

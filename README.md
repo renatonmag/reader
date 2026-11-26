@@ -1,6 +1,6 @@
 # LLM Wiki
 
-A Nuxt 4 app where an agent turns your sources into a linked markdown wiki ([PRD](docs/PRD%20LLM%20Wiki%20Agent.md)). Built so far: sign-in (F1) and creating, renaming and deleting wikis (F2). The original PDF reader prototype lives at `/reader`: it reads a PDF and starts chat threads about parts of it, built on the Vercel AI SDK (v7).
+A Nuxt 4 app where an agent turns your sources into a linked markdown wiki ([PRD](docs/PRD%20LLM%20Wiki%20Agent.md)). Built so far: sign-in (F1), creating, renaming and deleting wikis (F2), and adding sources by URL (F3). The original PDF reader prototype lives at `/reader`: it reads a PDF and starts chat threads about parts of it, built on the Vercel AI SDK (v7).
 
 ```
 ┌─────────────┬──────────────────────┬──────────────────────┐
@@ -55,6 +55,25 @@ Renaming changes only the name and URL (old URLs redirect). Deleting needs the w
 
 After pulling F2, apply its migration with `npx supabase migration up` (local) or `npm run db:push` (hosted).
 
+## Sources from a URL (F3)
+
+Paste a URL into the agent panel ([PRD](docs/PRD%20F3%20URL%20Ingest.md)). The server fetches the page, extracts the article with Readability, converts it to markdown and saves its images. Progress streams back over SSE.
+
+| What | Where |
+| --- | --- |
+| Source markdown | Git: `raw/<slug>.md`, one commit on `main` per source (`Add source: …` with `Source-Id`/`Url`/`Original` trailers) |
+| Source list | Git: `raw/sources.json`, one line per source, only ever appended |
+| Fetched HTML and images | Blob store, outside git: `<BLOB_DATA_DIR>/<wikiId>/<sha256>.<ext>` (default `./data/blobs`) |
+| Index for listing and dedup | Postgres `app.source` |
+
+- Only public addresses on ports 80/443 are fetched. The connection goes to the address that was checked, and every redirect and image URL is checked again. Pages need 150+ words of article text; JS-only pages are refused with a hint to paste the text instead.
+- The same URL twice (tracking parameters ignored) is refused unless you choose **Add new snapshot**.
+- After each commit the repo runs `git maintenance run --auto`. Repos get `gc.reflogExpire` settings at create and at boot.
+- At boot, blobs no manifest names (older than 24 h) are deleted, and missing `app.source` rows are rebuilt from the manifest.
+- `npm test` runs the unit tests, converter golden files (`test/fixtures/ingest/`; `npm run test:golden` rewrites them), and integration tests that need the local Supabase stack.
+
+After pulling F3, apply its migration with `npx supabase migration up`.
+
 ## Using the PDF reader
 
 
@@ -88,6 +107,10 @@ and run with `NUXT_LLM_MODE=live`.
 | `app/components/wiki/` | New-wiki dialog and template picker, card, rename field, delete dialog |
 | `server/api/wikis/`, `server/api/templates.get.ts` | Wiki API |
 | `server/utils/wiki-repo.ts`, `server/utils/wikis.ts` | Git repo on disk; `app.wiki` rows kept in step with it |
+| `server/utils/ingest/` | F3: SSRF-safe fetch, HTML → markdown, images, `ingestUrl` |
+| `server/utils/sources.ts`, `source-manifest.ts`, `blob-store.ts` | Source rows, `raw/sources.json`, content-addressed blobs |
+| `server/api/wikis/[id]/sources/`, `server/api/wikis/[id]/blobs/` | Add and list sources; serve source images |
+| `app/components/agent/` | Add-a-source box and result card |
 | `server/templates/` | The five wiki templates |
 | `app/pages/reader.vue` | PDF reader: three-column layout, PDF loading, creating threads |
 | `app/pages/login.vue`, `app/pages/settings/security.vue` | Sign-in; passkeys and signed-in devices |

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // The wiki workspace (F2.10): page tree, a read-only view of the selected
-// file, and a placeholder for the agent panel. F8 replaces the viewer with the
-// full reader; F3–F6 fill the agent panel.
-import { ArrowLeftIcon, EllipsisIcon, PencilIcon, TrashIcon } from '@lucide/vue'
+// file, and the agent panel, which adds sources by URL (F3). F8 replaces the
+// viewer with the full reader; F4–F6 fill the rest of the agent panel.
+import { ArrowLeftIcon, EllipsisIcon, ExternalLinkIcon, PencilIcon, PlusIcon, TrashIcon } from '@lucide/vue'
 import { FileTree } from '@/components/ai-elements/file-tree'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,7 +13,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import type { WikiSummary } from '~~/shared/types'
+import type { SourceSummary, WikiSummary } from '~~/shared/types'
 import type { TreeNode } from '~/composables/useBundles'
 
 const route = useRoute()
@@ -28,6 +29,11 @@ const file = ref<{ path: string; content: string } | null>(null)
 const fileError = ref('')
 const renaming = ref(false)
 const deleteOpen = ref(false)
+const addSheetOpen = ref(false)
+const lastAdded = ref<SourceSummary | null>(null)
+
+const wikiId = computed(() => wiki.value?.id)
+const { sources, progress: addProgress, busy: adding, refresh: refreshSources, add: addSource, cancel: cancelAdd } = useSources(wikiId)
 
 const renameInput = ref<{ focus(): void }>()
 
@@ -56,6 +62,8 @@ async function load() {
     // Set together, so the file watcher below sees a wiki and its tree at once.
     paths.value = tree.paths
     wiki.value = res.wiki
+    lastAdded.value = null
+    refreshSources().catch(() => {})
     if (!selected.value || !paths.value.includes(selected.value)) {
       const first = paths.value.includes('wiki/welcome.md') ? 'wiki/welcome.md' : paths.value.find((p) => p.endsWith('.md'))
       if (first) await router.replace({ query: { ...route.query, file: first } })
@@ -97,10 +105,29 @@ watch(
   { immediate: true },
 )
 
-/** Folders first (`wiki` before `raw`), then files; dotfiles hidden but their folders kept. */
+/** Source titles by path, from the API (falls back to file names). */
+const sourceTitles = computed(() => new Map(sources.value.map((s) => [s.path, s.title])))
+
+/**
+ * Folders first (`wiki`, then Sources), then files; dotfiles hidden but their
+ * folders kept. `raw/` shows as **Sources**: its markdown files by title,
+ * newest first, without the manifest.
+ */
 const tree = computed<TreeNode[]>(() => {
   const root: TreeNode = { name: '', path: '', children: [] }
+  const rawFiles = paths.value.filter((p) => /^raw\/[^/]+\.md$/.test(p))
+  const created = new Map(sources.value.map((s) => [s.path, s.createdAt]))
+  if (paths.value.some((p) => p.startsWith('raw/'))) {
+    root.children!.push({
+      name: 'Sources',
+      path: 'raw',
+      children: rawFiles
+        .map((p) => ({ name: sourceTitles.value.get(p) ?? p.slice(4, -3), path: p }))
+        .sort((a, b) => (created.get(b.path) ?? '').localeCompare(created.get(a.path) ?? '') || a.name.localeCompare(b.name)),
+    })
+  }
   for (const p of paths.value) {
+    if (p.startsWith('raw/')) continue
     const parts = p.split('/')
     let node = root
     parts.forEach((part, i) => {
@@ -119,6 +146,7 @@ const tree = computed<TreeNode[]>(() => {
   }
   const rank = (n: TreeNode) => (n.children ? (n.name === 'wiki' ? 0 : 1) : 2)
   const sort = (n: TreeNode) => {
+    if (n.path === 'raw') return // already newest first
     n.children?.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
     n.children?.forEach(sort)
   }
@@ -135,9 +163,60 @@ const page = computed(() => {
     .split(/\r?\n/)
     .map((line) => /^([\w-]+):\s*(.*)$/.exec(line))
     .filter((x): x is RegExpExecArray => !!x)
-    .map((x) => [x[1]!, x[2]!] as [string, string])
-  return { props, body: content.slice(m[0].length) }
+    .map((x) => [x[1]!, unquote(x[2]!)] as [string, string])
+  let body = content.slice(m[0].length)
+  // Source images live in the blob store, not the repo (F3.10).
+  if (file.value?.path.startsWith('raw/') && wiki.value) {
+    const base = `/api/wikis/${wiki.value.id}/blobs/`
+    body = body.replace(/\]\(assets\/([0-9a-f]{64}\.(?:png|jpg|gif|webp|avif))\)/g, `](${base}$1)`)
+  }
+  return { props, body }
 })
+
+/** Front-matter strings are JSON-quoted by the ingest pipeline. */
+function unquote(v: string) {
+  if (!v.startsWith('"')) return v
+  try {
+    return String(JSON.parse(v))
+  } catch {
+    return v
+  }
+}
+
+/** For a source: where it came from, when, and how long (F3.12). */
+const sourceHeader = computed(() => {
+  if (!file.value?.path.startsWith('raw/')) return null
+  const props = Object.fromEntries(page.value.props)
+  if (!props.url) return null
+  const fetched = props.fetched_at ? new Date(props.fetched_at) : null
+  return {
+    url: props.url,
+    host: (() => {
+      try {
+        return new URL(props.url).hostname
+      } catch {
+        return props.url
+      }
+    })(),
+    fetched: fetched && !Number.isNaN(fetched.getTime()) ? fetched.toLocaleDateString(undefined, { dateStyle: 'medium' }) : '',
+    words: props.word_count ? Number(props.word_count).toLocaleString() : '',
+  }
+})
+
+async function onSourceAdded(source: SourceSummary) {
+  lastAdded.value = source
+  addSheetOpen.value = false
+  if (!wiki.value) return
+  const tree = await $fetch<{ paths: string[] }>(`/api/wikis/${wiki.value.id}/tree`).catch(() => null)
+  if (tree) paths.value = tree.paths
+  expanded.value = new Set([...expanded.value, 'raw'])
+  select(source.path)
+}
+
+function openSource(path: string) {
+  addSheetOpen.value = false
+  select(path)
+}
 
 function select(path: string) {
   if (paths.value.includes(path)) router.replace({ query: { ...route.query, file: path } })
@@ -199,7 +278,17 @@ function onRenamed(newSlug?: string) {
         <header v-if="selected" class="workspace__bar">
           <span class="truncate font-mono text-xs text-muted-foreground">{{ selected }}</span>
           <span class="ml-auto shrink-0 text-xs text-muted-foreground">Read-only</span>
+          <Button class="workspace__add-sheet" size="sm" variant="outline" @click="addSheetOpen = true">
+            <PlusIcon /> Add source
+          </Button>
         </header>
+        <p v-if="sourceHeader && file" class="workspace__source">
+          <a :href="sourceHeader.url" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 hover:underline">
+            {{ sourceHeader.host }} <ExternalLinkIcon class="size-3" /><span class="sr-only">(opens in a new tab)</span>
+          </a>
+          <span v-if="sourceHeader.fetched"> · Fetched {{ sourceHeader.fetched }}</span>
+          <span v-if="sourceHeader.words"> · {{ sourceHeader.words }} words</span>
+        </p>
         <p v-if="fileError" role="alert" class="p-4 text-sm text-destructive">{{ fileError }}</p>
         <template v-else-if="file">
           <dl v-if="page.props.length" class="workspace__props">
@@ -214,15 +303,44 @@ function onRenamed(newSlug?: string) {
 
       <aside class="workspace__agent" aria-label="Agent">
         <header class="workspace__bar"><span class="text-sm font-medium">Agent</span></header>
-        <div class="flex flex-col gap-2 p-4 text-sm text-muted-foreground">
-          <p>Adding sources and asking questions come next (F3–F6).</p>
-          <p>For now you can read the files this wiki starts with: its schema, index, log and welcome page.</p>
+        <div class="flex flex-col gap-4 p-4">
+          <AgentAddSource
+            :busy="adding"
+            :progress="addProgress"
+            :add="addSource"
+            :cancel="cancelAdd"
+            autofocus
+            @added="onSourceAdded"
+            @open="openSource"
+          />
+          <AgentSourceCard v-if="lastAdded" :source="lastAdded" @open="openSource" />
+          <p class="text-xs text-muted-foreground">PDF upload, pasted text and the agent run come next (F4–F6).</p>
         </div>
       </aside>
     </template>
   </div>
 
   <WikiDeleteDialog v-if="wiki" v-model:open="deleteOpen" :wiki="wiki" @deleted="navigateTo('/')" />
+
+  <!-- Narrow screens hide the agent panel; the same box opens here. -->
+  <Dialog v-if="wiki" v-model:open="addSheetOpen">
+    <DialogContent class="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>Add a source</DialogTitle>
+        <DialogDescription>Paste a web address. The article is saved to this wiki’s sources.</DialogDescription>
+      </DialogHeader>
+      <AgentAddSource
+        :busy="adding"
+        :progress="addProgress"
+        :add="addSource"
+        :cancel="cancelAdd"
+        autofocus
+        hide-label
+        @added="onSourceAdded"
+        @open="openSource"
+      />
+    </DialogContent>
+  </Dialog>
 </template>
 
 <style scoped>
@@ -251,9 +369,12 @@ function onRenamed(newSlug?: string) {
 }
 .workspace__props dt { color: var(--app-muted); font-family: ui-monospace, monospace; }
 .workspace__props dd { margin: 0; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.workspace__source { margin: 12px 24px 0; font-size: 12px; color: var(--app-muted); }
+.workspace__add-sheet { display: none; }
 @media (max-width: 1023px) {
   .workspace { grid-template-columns: 240px minmax(0, 1fr); }
   .workspace__agent { display: none; }
+  .workspace__add-sheet { display: inline-flex; }
 }
 @media (max-width: 719px) {
   .workspace { grid-template-columns: 1fr; grid-template-rows: auto 1fr; height: auto; min-height: 100svh; }

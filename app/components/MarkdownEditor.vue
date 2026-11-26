@@ -8,6 +8,7 @@ import { gfm } from '@milkdown/kit/preset/gfm'
 import { history } from '@milkdown/kit/plugin/history'
 import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
+import { createSlugger } from '~~/shared/heading-anchor'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/tables/style/tables.css'
 
@@ -37,7 +38,18 @@ onMounted(async () => {
     .use(clipboard)
     .use(listener)
     .create()
+  if (props.readonly) addHeadingAnchors()
 })
+
+/** Read-only view: heading ids that match the ones citations use (raw/<slug>.md#<anchor>). */
+function addHeadingAnchors() {
+  const slug = createSlugger()
+  for (const h of root.value?.querySelectorAll('h1, h2, h3, h4, h5, h6') ?? []) {
+    h.id = slug(h.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+  }
+  const hash = decodeURIComponent(location.hash.slice(1))
+  if (hash) root.value?.querySelector(`[id="${CSS.escape(hash)}"]`)?.scrollIntoView()
+}
 
 onBeforeUnmount(() => {
   editor?.destroy()

@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { WikiError } from './wikis'
 
 /** Error bodies look like `{ data: { error, message, field? } }`. */
-function httpError(status: number, error: string, message: string, field?: string) {
-  return createError({ statusCode: status, statusMessage: message, data: { error, message, field } })
+export function httpError(status: number, error: string, message: string, field?: string, extra?: Record<string, unknown>) {
+  return createError({ statusCode: status, statusMessage: message, data: { ...extra, error, message, field } })
 }
 
 export const wikiNameSchema = z
@@ -41,7 +41,7 @@ export function defineWikiHandler<T>(fn: (event: H3Event<EventHandlerRequest>, o
     try {
       return await fn(event, ownerIdOf(event))
     } catch (e) {
-      if (e instanceof WikiError) throw httpError(e.status, e.code, e.message, e.field)
+      if (e instanceof WikiError) throw httpError(e.status, e.code, e.message, e.field, e.extra)
       throw e
     }
   })

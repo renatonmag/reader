@@ -4,6 +4,8 @@
 import { randomBytes } from 'node:crypto'
 import type { WikiSummary } from '../../shared/types'
 import { getPool } from './db'
+import { blobStore } from './blob-store'
+import { isWikiLocked } from './wiki-locks'
 import { wikiRepo, type RepoFile } from './wiki-repo'
 import { slugifyWikiName, uniqueSlug } from './wiki-slug'
 
@@ -12,6 +14,8 @@ export const TRASH_DAYS = 30
 
 /** An expected failure with an HTTP status and a stable error code. */
 export class WikiError extends Error {
+  /** Extra fields for the error body, e.g. the earlier source on `duplicate`. */
+  extra?: Record<string, unknown>
   constructor(
     readonly status: number,
     readonly code: string,
@@ -152,7 +156,8 @@ export const wikiStore = {
     if (confirmName.trim() !== row.name) {
       throw new WikiError(400, 'confirm_mismatch', 'The name you typed does not match.', 'confirmName')
     }
-    // F6: return 409 run_active here while an agent run holds this wiki.
+    // An ingest (F3) or, later, an agent run (F6) holds the wiki's lock.
+    if (isWikiLocked(id)) throw new WikiError(409, 'run_active', 'A source is being added to this wiki. Try again when it finishes.')
     await db().query('update app.wiki set deleted_at = now() where id = $1', [id])
     try {
       await wikiRepo.trash(id)
@@ -161,6 +166,12 @@ export const wikiStore = {
       throw e
     }
     return toWiki(row)
+  },
+
+  /** Ids of every live wiki (boot sweeps). */
+  async liveIds() {
+    const { rows } = await db().query<{ id: string }>('select id from app.wiki where deleted_at is null')
+    return rows.map((r) => r.id)
   },
 
   /** CLI: brings back a trashed wiki by id or (last) slug. Re-slugs if taken. */
@@ -196,6 +207,7 @@ export const wikiStore = {
     const { rows } = await db().query<Row>('select * from app.wiki where id = $1 and deleted_at is not null', [id])
     if (!rows[0]) throw new WikiError(404, 'not_found', `Wiki ${id} is not in the trash.`)
     for (const p of await wikiRepo.trashed(id)) await wikiRepo.purge(p)
+    await blobStore.deletePrefix(id)
     await db().query('delete from app.wiki where id = $1 and deleted_at is not null', [id])
   },
 

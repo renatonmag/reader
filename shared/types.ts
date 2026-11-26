@@ -87,3 +87,25 @@ export interface WikiSummary {
   /** Markdown pages under `wiki/`; null if the repo couldn't be read. */
   pageCount: number | null
 }
+
+/** A source in a wiki (F3–F5), as the API returns it. Dates are ISO strings. */
+export interface SourceSummary {
+  id: string
+  kind: 'url' | 'pdf' | 'text'
+  /** Logical path of the markdown in the wiki: `raw/<slug>.md`. */
+  path: string
+  title: string
+  url: string | null
+  canonicalUrl: string | null
+  siteName: string | null
+  wordCount: number
+  imageCount: number
+  snapshotOf: string | null
+  createdAt: string
+}
+
+/** A step of `POST /api/wikis/:id/sources`, streamed over SSE. */
+export interface IngestProgress {
+  step: 'fetch' | 'extract' | 'images' | 'commit'
+  detail?: string
+}

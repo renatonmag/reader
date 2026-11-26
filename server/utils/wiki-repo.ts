@@ -59,12 +59,12 @@ async function gitEnv(extra: Record<string, string> = {}): Promise<NodeJS.Proces
 /** Runs git and resolves with stdout. `gitDir` is passed as `--git-dir`. */
 async function git(
   args: string[],
-  opts: { gitDir?: string; input?: string; env?: Record<string, string> } = {},
+  opts: { gitDir?: string; input?: string; env?: Record<string, string>; timeout?: number } = {},
 ): Promise<Buffer> {
   const fullArgs = opts.gitDir ? ['--git-dir', opts.gitDir, ...args] : args
   const env = await gitEnv(opts.env)
   return new Promise((resolve, reject) => {
-    const child = spawn('git', fullArgs, { env, stdio: ['pipe', 'pipe', 'pipe'], timeout: TIMEOUT_MS })
+    const child = spawn('git', fullArgs, { env, stdio: ['pipe', 'pipe', 'pipe'], timeout: opts.timeout ?? TIMEOUT_MS })
     const out: Buffer[] = []
     const err: Buffer[] = []
     let size = 0
@@ -107,6 +107,58 @@ async function writeTree(gitDir: string, node: DirNode): Promise<string> {
   return text(git(['mktree', '-z'], { gitDir, input: entries.map((e) => `${e}\0`).join('') }))
 }
 
+/** Author and committer for every commit the server writes. */
+function committerEnv(date: Date) {
+  const when = `${Math.floor(date.getTime() / 1000)} +0000`
+  return {
+    GIT_AUTHOR_NAME: 'LLM Wiki',
+    GIT_AUTHOR_EMAIL: 'wiki@localhost',
+    GIT_AUTHOR_DATE: when,
+    GIT_COMMITTER_NAME: 'LLM Wiki',
+    GIT_COMMITTER_EMAIL: 'wiki@localhost',
+    GIT_COMMITTER_DATE: when,
+  }
+}
+
+/** Repo-local settings that keep the object store small (parent PRD, *Wiki storage*). */
+const REPO_SETTINGS: [string, string][] = [
+  ['core.hooksPath', '/dev/null'],
+  ['gc.reflogExpire', '7.days'],
+  ['gc.reflogExpireUnreachable', 'now'],
+]
+
+/** Thrown by `commitFiles` when the branch moved under it twice in a row. */
+export class BranchMovedError extends Error {}
+
+/** Thrown by `commitFiles` for a change the storage rules don't allow. */
+export class CommitRuleError extends Error {}
+
+export interface CommitOptions {
+  branch?: string
+  /** Allow replacing existing files outside `raw/`. F3 never sets it; F6 run commits will. */
+  overwrite?: boolean
+  /**
+   * Called for every file that replaces an existing one, with the old content.
+   * Throw to refuse. `raw/sources.json` must be given one (append-only check).
+   */
+  validate?: (path: string, oldContent: string, newContent: string) => void
+  date?: Date
+}
+
+/**
+ * The storage rules for `raw/` (F3): sources are immutable markdown, and the
+ * manifest only grows. Nothing else, and nothing binary, goes under `raw/`.
+ */
+function checkRawRule(p: string, existsAlready: boolean, hasValidator: boolean) {
+  if (!p.startsWith('raw/')) return
+  if (p === 'raw/sources.json') {
+    if (existsAlready && !hasValidator) throw new CommitRuleError('raw/sources.json can only be replaced with a validator.')
+    return
+  }
+  if (!/^raw\/[a-z0-9]+(-[a-z0-9]+)*\.md$/.test(p)) throw new CommitRuleError(`Not allowed under raw/: ${p}`)
+  if (existsAlready) throw new CommitRuleError(`Sources are immutable: ${p} already exists.`)
+}
+
 function checkRelPath(p: string) {
   const parts = p.split('/')
   if (p.startsWith('/') || parts.some((s) => s === '' || s === '.' || s === '..' || s === '.git')) {
@@ -147,7 +199,7 @@ export const wikiRepo = {
     try {
       // --template= : no sample hooks or other files copied from git's templates.
       await git(['init', '--bare', '--quiet', '--initial-branch=main', '--template=', tmp])
-      await git(['config', 'core.hooksPath', '/dev/null'], { gitDir: tmp })
+      for (const [k, v] of REPO_SETTINGS) await git(['config', k, v], { gitDir: tmp })
 
       const root: DirNode = { files: new Map(), dirs: new Map() }
       for (const f of files) {
@@ -162,20 +214,7 @@ export const wikiRepo = {
       }
       const tree = await writeTree(tmp, root)
 
-      const when = `${Math.floor(date.getTime() / 1000)} +0000`
-      const commit = await text(
-        git(['commit-tree', tree, '-m', message], {
-          gitDir: tmp,
-          env: {
-            GIT_AUTHOR_NAME: 'LLM Wiki',
-            GIT_AUTHOR_EMAIL: 'wiki@localhost',
-            GIT_AUTHOR_DATE: when,
-            GIT_COMMITTER_NAME: 'LLM Wiki',
-            GIT_COMMITTER_EMAIL: 'wiki@localhost',
-            GIT_COMMITTER_DATE: when,
-          },
-        }),
-      )
+      const commit = await text(git(['commit-tree', tree, '-m', message], { gitDir: tmp, env: committerEnv(date) }))
       await git(['update-ref', 'refs/heads/main', commit], { gitDir: tmp })
       await rename(tmp, final)
       return commit
@@ -196,6 +235,97 @@ export const wikiRepo = {
     const paths = await wikiRepo.listTree(id)
     if (!paths.includes(filePath)) return null
     return (await git(['cat-file', 'blob', `refs/heads/main:${filePath}`], { gitDir: repoPath(id) })).toString('utf8')
+  },
+
+  /** The commit `refs/heads/<branch>` points at. */
+  head: (id: string, branch = 'main') => text(git(['rev-parse', '--verify', `refs/heads/${branch}`], { gitDir: repoPath(id) })),
+
+  /** A file at a commit or branch, or null if it isn't there. */
+  async readAt(id: string, ref: string, filePath: string) {
+    checkRelPath(filePath)
+    const gitDir = repoPath(id)
+    const out = (await git(['ls-tree', '-z', '--name-only', ref, '--', filePath], { gitDir })).toString('utf8')
+    if (!out.split('\0').includes(filePath)) return null
+    return (await git(['cat-file', 'blob', `${ref}:${filePath}`], { gitDir })).toString('utf8')
+  },
+
+  /**
+   * Adds or replaces `files` in one commit on `branch`, without a working tree:
+   * a temporary index on top of the branch tip, then `update-ref` with the old
+   * tip as compare-and-swap. If the branch moved meanwhile, retries once, then
+   * throws `BranchMovedError`. Returns the new commit sha.
+   */
+  async commitFiles(id: string, files: RepoFile[], message: string, opts: CommitOptions = {}) {
+    const gitDir = repoPath(id)
+    const branch = opts.branch ?? 'main'
+    for (const f of files) checkRelPath(f.path)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const parent = await wikiRepo.head(id, branch)
+      const existing = new Set(
+        (await git(['ls-tree', '-r', '-z', '--name-only', parent], { gitDir })).toString('utf8').split('\0').filter(Boolean),
+      )
+      for (const f of files) {
+        const present = existing.has(f.path)
+        checkRawRule(f.path, present, !!opts.validate)
+        if (!present) continue
+        if (!opts.validate && !opts.overwrite) throw new CommitRuleError(`${f.path} already exists.`)
+        if (opts.validate) opts.validate(f.path, (await wikiRepo.readAt(id, parent, f.path)) ?? '', f.content)
+      }
+
+      const indexDir = await mkdtemp(path.join(os.tmpdir(), 'wiki-index-'))
+      const env = { GIT_INDEX_FILE: path.join(indexDir, 'index') }
+      try {
+        await git(['read-tree', parent], { gitDir, env })
+        for (const f of files) {
+          const sha = await text(git(['hash-object', '-w', '--stdin'], { gitDir, input: f.content }))
+          await git(['update-index', '--add', '--cacheinfo', `100644,${sha},${f.path}`], { gitDir, env })
+        }
+        const tree = await text(git(['write-tree'], { gitDir, env }))
+        const commit = await text(
+          git(['commit-tree', tree, '-p', parent, '-F', '-'], {
+            gitDir,
+            input: message,
+            env: committerEnv(opts.date ?? new Date()),
+          }),
+        )
+        try {
+          await git(['update-ref', `refs/heads/${branch}`, commit, parent], { gitDir })
+          return commit
+        } catch (e) {
+          if (!(e instanceof GitError)) throw e
+          // The branch moved since we read it; loop once more from the new tip.
+        }
+      } finally {
+        await rm(indexDir, { recursive: true, force: true })
+      }
+    }
+    throw new BranchMovedError(`refs/heads/${branch} kept moving`)
+  },
+
+  /** The newest commit on `main` that touched `filePath`, or null. */
+  async lastCommitFor(id: string, filePath: string) {
+    checkRelPath(filePath)
+    const sha = await text(git(['log', '-1', '--format=%H', 'refs/heads/main', '--', filePath], { gitDir: repoPath(id) }))
+    return sha || null
+  },
+
+  /** Writes the repo-local settings; idempotent. For repos made before they existed. */
+  async ensureSettings(id: string) {
+    const gitDir = repoPath(id)
+    for (const [k, v] of REPO_SETTINGS) {
+      const current = await text(git(['config', '--get', k], { gitDir })).catch(() => '')
+      if (current !== v) await git(['config', k, v], { gitDir })
+    }
+  },
+
+  /** Packs loose objects once there are enough of them; a no-op otherwise. */
+  maintain: async (id: string) => {
+    await git(['maintenance', 'run', '--auto', '--quiet'], { gitDir: repoPath(id), timeout: 120_000 })
+  },
+
+  /** For tests: repack everything now, as `gc` would. */
+  gc: async (id: string) => {
+    await git(['gc', '--quiet', '--prune=now'], { gitDir: repoPath(id), timeout: 120_000 })
   },
 
   /** Moves the repo to `.trash/<id>-<unix-ts>.git` and returns that path. */
