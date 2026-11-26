@@ -14,7 +14,7 @@
     "wiki:restore": "tsx --env-file-if-exists=.env scripts/wiki-restore.ts",
     "wiki:purge": "tsx --env-file-if-exists=.env scripts/wiki-purge.ts",
     "test": "vitest run",
-    "test:golden": "UPDATE_GOLDEN=1 vitest run test/unit/convert.test.ts"
+    "test:golden": "UPDATE_GOLDEN=1 vitest run test/unit/convert.test.ts test/unit/pdf.test.ts"
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.39",

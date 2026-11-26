@@ -352,6 +352,17 @@ ol { list-style: decimal; }
 .md-editor__doc h4 { font-size: 1.05em; }
 .md-editor__doc h5, .md-editor__doc h6 { font-size: 0.95em; color: var(--md-muted); }
 .md-editor__doc a { color: var(--md-accent); text-decoration: underline; text-underline-offset: 2px; }
+/* PDF page markers (F4.6): `[Page 12](#page-12)` drawn as a labeled divider. */
+.md-editor__doc p.page-marker {
+  display: flex; align-items: center; gap: 0.75em; margin: 1.6em 0 1em;
+  font-size: 0.75em; letter-spacing: 0.04em; text-transform: uppercase; color: var(--md-muted);
+  scroll-margin-top: 16px;
+}
+.md-editor__doc p.page-marker::before,
+.md-editor__doc p.page-marker::after { content: ''; flex: 1; border-top: 1px solid var(--md-border); }
+.md-editor__doc > p.page-marker:first-child { margin-top: 0; }
+.md-editor__doc p.page-marker a { color: inherit; text-decoration: none; }
+.md-editor__doc p.page-marker a:hover { color: var(--md-text); }
 .md-editor__doc strong { font-weight: 700; }
 .md-editor__doc em { font-style: italic; }
 .md-editor__doc del { text-decoration: line-through; color: var(--md-muted); }

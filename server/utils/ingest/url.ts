@@ -4,9 +4,8 @@
 import type { IngestProgress, SourceSummary } from '../../../shared/types'
 import { blobName, blobStore } from '../blob-store'
 import { readManifest, sourceSlug, sourceStore, newSourceId } from '../sources'
-import { BranchMovedError, wikiRepo } from '../wiki-repo'
-import { tryLockWiki } from '../wiki-locks'
 import { WikiError } from '../wikis'
+import { duplicateError, frontMatter, isoSeconds, sourceCommitMessage, startIngest, type IngestOptions } from './source-commit'
 import { canonicalForm, extractHtml, extractText, normalizeUrl, tidy, type Extracted } from './convert'
 import { sniffImage } from './images'
 import { checkUrl, safeFetch, timeoutError } from './safe-fetch'
@@ -27,16 +26,7 @@ export interface IngestUrlInput {
   allowDuplicate?: boolean
 }
 
-export interface IngestOptions {
-  onProgress?: (p: IngestProgress) => void
-  /** Aborts the ingest (client went away). Nothing is committed after it fires. */
-  signal?: AbortSignal
-  /** Test hook: runs after the blobs are stored, before the commit. */
-  afterBlobs?: () => Promise<void> | void
-  /** Test hook: runs after the commit, before the row insert. */
-  afterCommit?: () => Promise<void> | void
-  now?: Date
-}
+export type { IngestOptions }
 
 /** Parses what the owner typed. Adds https:// when there's no scheme. */
 export function parseSubmittedUrl(raw: string) {
@@ -75,15 +65,6 @@ function mimeOf(contentType: string, bytes?: Buffer) {
   if (mime) return mime
   if (bytes?.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf'
   return 'text/html'
-}
-
-const yaml = (v: string) => JSON.stringify(v)
-
-function frontMatter(fields: [string, string | number | null | undefined][]) {
-  const lines = fields
-    .filter((f): f is [string, string | number | null] => f[1] !== undefined)
-    .map(([k, v]) => `${k}: ${v === null ? 'null' : typeof v === 'number' ? v : yaml(v)}`)
-  return `---\n${lines.join('\n')}\n---\n`
 }
 
 interface SavedImages {
@@ -142,27 +123,12 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
   const submitted = parseSubmittedUrl(input.url)
   const instruction = input.instruction?.trim() || null
 
-  const duplicateError = (s: SourceSummary) =>
-    Object.assign(new WikiError(409, 'duplicate', `Already added on ${s.createdAt.slice(0, 10)} as ${s.path}.`, 'url'), {
-      extra: { sourceId: s.id, path: s.path, fetchedAt: s.createdAt, title: s.title },
-    })
-
   let earlier = await sourceStore.findByUrl(wikiId, submitted.href, canonicalForm(submitted))
-  if (earlier && !input.allowDuplicate) throw duplicateError(earlier)
+  if (earlier && !input.allowDuplicate) throw duplicateError(earlier, 'url')
 
-  const release = tryLockWiki(wikiId)
-  if (!release) throw new WikiError(409, 'busy', 'Another source is being added to this wiki. Try again in a moment.')
-  let releaseLater = false
   // One deadline for everything; the client going away aborts too.
-  const deadline = new AbortController()
-  const timer = setTimeout(() => deadline.abort(timeoutError()), LIMITS.budgetMs)
-  const onClientAbort = () => deadline.abort(new WikiError(499, 'cancelled', 'Cancelled.'))
-  opts.signal?.addEventListener('abort', onClientAbort, { once: true })
-  if (opts.signal?.aborted) onClientAbort()
-  const signal = deadline.signal
-  const checkAborted = () => {
-    if (signal.aborted) throw signal.reason instanceof WikiError ? signal.reason : timeoutError()
-  }
+  const session = startIngest(wikiId, LIMITS.budgetMs, timeoutError, opts.signal)
+  const { signal, checkAborted } = session
 
   try {
     opts.onProgress?.({ step: 'fetch', detail: submitted.hostname })
@@ -172,7 +138,7 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
       signal,
       onHeaders: (type) => {
         const mime = mimeOf(type)
-        if (mime === 'application/pdf') throw new WikiError(415, 'use_pdf_upload', 'This link is a PDF. Download it and use PDF upload.', 'url')
+        if (mime === 'application/pdf') throw new WikiError(415, 'use_pdf_upload', 'This link is a PDF. Download it and drop it in the PDF tab.', 'url')
         if (!['text/html', 'application/xhtml+xml', 'text/plain', 'text/markdown', 'text/x-markdown'].includes(mime)) {
           throw new WikiError(415, 'unsupported_type', `This link isn’t a web page (${mime}).`, 'url')
         }
@@ -180,7 +146,7 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
     })
     checkAborted()
     const mime = mimeOf(page.contentType, page.bytes)
-    if (mime === 'application/pdf') throw new WikiError(415, 'use_pdf_upload', 'This link is a PDF. Download it and use PDF upload.', 'url')
+    if (mime === 'application/pdf') throw new WikiError(415, 'use_pdf_upload', 'This link is a PDF. Download it and drop it in the PDF tab.', 'url')
 
     opts.onProgress?.({ step: 'extract' })
     const text = decode(page.bytes, page.contentType)
@@ -198,7 +164,7 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
     const canonical = canonicalForm(new URL(meta.canonicalUrl))
     if (!earlier || input.allowDuplicate) {
       const again = await sourceStore.findByUrl(wikiId, normalizeUrl(page.url).href, canonical)
-      if (again && !input.allowDuplicate) throw duplicateError(again)
+      if (again && !input.allowDuplicate) throw duplicateError(again, 'url')
       earlier = again ?? earlier
     }
 
@@ -233,7 +199,7 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
       ['byline', meta.byline],
       ['published', meta.published],
       ['lang', meta.lang],
-      ['fetched_at', now.toISOString().replace(/\.\d{3}Z$/, 'Z')],
+      ['fetched_at', isoSeconds(now)],
       ['word_count', extracted.wordCount],
       ['snapshot_of', snapshotOf],
     ])}\n# ${meta.title.replace(/\n/g, ' ')}\n\n${body}\n\n${footer}\n`
@@ -251,26 +217,19 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
 
     opts.onProgress?.({ step: 'commit' })
     const assets = images.saved.map((s) => s.name)
-    const message = [
-      `Add source: ${meta.title.replace(/\n/g, ' ').slice(0, 200)}`,
-      '',
-      `Source-Id: ${id}`,
-      'Kind: url',
-      `Path: raw/${slug}.md`,
-      `Url: ${submitted.href}`,
-      `Original: ${originalName}`,
-      `Images: ${assets.length} saved, ${images.skipped} skipped`,
-      ...(snapshotOf ? [`Snapshot-Of: ${snapshotOf}`] : []),
-      '',
-    ].join('\n')
+    const message = sourceCommitMessage(meta.title, [
+      ['Source-Id', id],
+      ['Kind', 'url'],
+      ['Path', `raw/${slug}.md`],
+      ['Url', submitted.href],
+      ['Original', originalName],
+      ['Images', `${assets.length} saved, ${images.skipped} skipped`],
+      ['Snapshot-Of', snapshotOf],
+    ])
 
     // Past this point the commit happens even if the client goes away: the
     // source is consistent and complete, so there's nothing to roll back.
-    opts.signal?.removeEventListener('abort', onClientAbort)
-    clearTimeout(timer)
-    const summary = await sourceStore
-      .commitAndRecord(
-        wikiId,
+    return await session.commit(
         {
           entry: {
             id,
@@ -297,24 +256,10 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
             snapshot_of: snapshotOf,
           },
         },
-        now,
-        opts.afterCommit,
-      )
-      .catch((e) => {
-        if (e instanceof BranchMovedError) throw new WikiError(409, 'busy', 'Another change landed on this wiki. Try again in a moment.')
-        throw e
-      })
-
-    // Pack loose objects in the background, still holding the lock (F3.8).
-    releaseLater = true
-    void wikiRepo
-      .maintain(wikiId)
-      .catch((e) => console.warn(`[sources] git maintenance failed for ${wikiId}:`, e))
-      .finally(release)
-    return summary
+      now,
+      opts.afterCommit,
+    )
   } finally {
-    clearTimeout(timer)
-    opts.signal?.removeEventListener('abort', onClientAbort)
-    if (!releaseLater) release()
+    session.end()
   }
 }

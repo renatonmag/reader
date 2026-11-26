@@ -7,6 +7,8 @@ export interface TreeNode {
   name: string
   path: string
   children?: TreeNode[]
+  /** Wiki sources (F4): PDF sources get their own icon. */
+  kind?: 'url' | 'pdf' | 'text'
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined

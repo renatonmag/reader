@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The wiki workspace (F2.10): page tree, a read-only view of the selected
-// file, and the agent panel, which adds sources by URL (F3). F8 replaces the
-// viewer with the full reader; F4–F6 fill the rest of the agent panel.
-import { ArrowLeftIcon, EllipsisIcon, ExternalLinkIcon, PencilIcon, PlusIcon, TrashIcon } from '@lucide/vue'
+// file, and the agent panel, which adds sources by URL (F3) or PDF (F4). F8
+// replaces the viewer with the full reader; F5–F6 fill the rest of the panel.
+import { ArrowLeftIcon, BookOpenIcon, EllipsisIcon, ExternalLinkIcon, PencilIcon, PlusIcon, TrashIcon } from '@lucide/vue'
 import { FileTree } from '@/components/ai-elements/file-tree'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -33,7 +33,20 @@ const addSheetOpen = ref(false)
 const lastAdded = ref<SourceSummary | null>(null)
 
 const wikiId = computed(() => wiki.value?.id)
-const { sources, progress: addProgress, busy: adding, refresh: refreshSources, add: addSource, cancel: cancelAdd } = useSources(wikiId)
+const {
+  sources,
+  progress: addProgress,
+  uploadProgress,
+  busy: adding,
+  refresh: refreshSources,
+  add: addSource,
+  uploadPdf,
+  cancel: cancelAdd,
+} = useSources(wikiId)
+const panelAdd = ref<{ addPdf(file: File): void } | null>(null)
+const panelDrop = ref(false)
+const pdfOpen = ref(false)
+const pdfPage = ref(1)
 
 const renameInput = ref<{ focus(): void }>()
 
@@ -117,12 +130,13 @@ const tree = computed<TreeNode[]>(() => {
   const root: TreeNode = { name: '', path: '', children: [] }
   const rawFiles = paths.value.filter((p) => /^raw\/[^/]+\.md$/.test(p))
   const created = new Map(sources.value.map((s) => [s.path, s.createdAt]))
+  const kinds = new Map(sources.value.map((s) => [s.path, s.kind]))
   if (paths.value.some((p) => p.startsWith('raw/'))) {
     root.children!.push({
       name: 'Sources',
       path: 'raw',
       children: rawFiles
-        .map((p) => ({ name: sourceTitles.value.get(p) ?? p.slice(4, -3), path: p }))
+        .map((p) => ({ name: sourceTitles.value.get(p) ?? p.slice(4, -3), path: p, kind: kinds.get(p) }))
         .sort((a, b) => (created.get(b.path) ?? '').localeCompare(created.get(a.path) ?? '') || a.name.localeCompare(b.name)),
     })
   }
@@ -183,11 +197,60 @@ function unquote(v: string) {
   }
 }
 
-/** For a source: where it came from, when, and how long (F3.12). */
+const dateOf = (iso: string | undefined) => {
+  const d = iso ? new Date(iso) : null
+  return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString(undefined, { dateStyle: 'medium' }) : ''
+}
+
+/** For a PDF source (F4.13): file name, pages, author, when it was added, and its original. */
+const pdfHeader = computed(() => {
+  if (!file.value?.path.startsWith('raw/')) return null
+  const props = Object.fromEntries(page.value.props)
+  if (props.kind !== 'pdf') return null
+  const source = sources.value.find((s) => s.path === file.value!.path)
+  return {
+    filename: props.filename ?? '',
+    pages: props.pages ? Number(props.pages).toLocaleString() : '',
+    author: props.author ?? '',
+    added: dateOf(props.added_at),
+    words: props.word_count ? Number(props.word_count).toLocaleString() : '',
+    original: source?.original ?? null,
+    title: props.title ?? source?.title ?? '',
+  }
+})
+
+/** The page being read, for "Open PDF": the last marker at or above the top of the note's visible area. */
+function currentPdfPage(reader: HTMLElement | null) {
+  const markers = [...(reader?.querySelectorAll<HTMLElement>('p.page-marker') ?? [])]
+  // The note scrolls inside the reader; its top edge is where reading happens.
+  const box = reader?.querySelector<HTMLElement>('.md-editor') ?? reader
+  const top = (box?.getBoundingClientRect().top ?? 0) + 40
+  let n = 1
+  for (const m of markers) {
+    if (m.getBoundingClientRect().top <= top) n = Number(m.dataset.page) || n
+    else break
+  }
+  return n
+}
+const readerEl = ref<HTMLElement | null>(null)
+
+function openPdf() {
+  pdfPage.value = currentPdfPage(readerEl.value)
+  pdfOpen.value = true
+}
+
+/** Dropping a PDF anywhere on the agent panel adds it (F4.12). */
+function onPanelDrop(e: DragEvent) {
+  panelDrop.value = false
+  const f = e.dataTransfer?.files?.[0]
+  if (f) panelAdd.value?.addPdf(f)
+}
+
+/** For a web source: where it came from, when, and how long (F3.12). */
 const sourceHeader = computed(() => {
   if (!file.value?.path.startsWith('raw/')) return null
   const props = Object.fromEntries(page.value.props)
-  if (!props.url) return null
+  if (!props.url || props.kind === 'pdf') return null
   const fetched = props.fetched_at ? new Date(props.fetched_at) : null
   return {
     url: props.url,
@@ -274,10 +337,13 @@ function onRenamed(newSlug?: string) {
         <AccountMenu />
       </aside>
 
-      <main class="workspace__reader">
+      <main ref="readerEl" class="workspace__reader">
         <header v-if="selected" class="workspace__bar">
           <span class="truncate font-mono text-xs text-muted-foreground">{{ selected }}</span>
           <span class="ml-auto shrink-0 text-xs text-muted-foreground">Read-only</span>
+          <Button v-if="pdfHeader?.original && file" size="sm" variant="outline" @click="openPdf">
+            <BookOpenIcon /> Open PDF
+          </Button>
           <Button class="workspace__add-sheet" size="sm" variant="outline" @click="addSheetOpen = true">
             <PlusIcon /> Add source
           </Button>
@@ -288,6 +354,13 @@ function onRenamed(newSlug?: string) {
           </a>
           <span v-if="sourceHeader.fetched"> · Fetched {{ sourceHeader.fetched }}</span>
           <span v-if="sourceHeader.words"> · {{ sourceHeader.words }} words</span>
+        </p>
+        <p v-if="pdfHeader && file" class="workspace__source">
+          <span class="font-medium text-foreground">{{ pdfHeader.filename }}</span>
+          <span v-if="pdfHeader.pages"> · {{ pdfHeader.pages }} pages</span>
+          <span v-if="pdfHeader.author"> · {{ pdfHeader.author }}</span>
+          <span v-if="pdfHeader.added"> · Added {{ pdfHeader.added }}</span>
+          <span v-if="pdfHeader.words"> · {{ pdfHeader.words }} words</span>
         </p>
         <p v-if="fileError" role="alert" class="p-4 text-sm text-destructive">{{ fileError }}</p>
         <template v-else-if="file">
@@ -301,20 +374,30 @@ function onRenamed(newSlug?: string) {
         </template>
       </main>
 
-      <aside class="workspace__agent" aria-label="Agent">
+      <aside
+        class="workspace__agent"
+        :class="{ 'is-drop': panelDrop }"
+        aria-label="Agent"
+        @dragover.prevent="panelDrop = !adding"
+        @dragleave.self="panelDrop = false"
+        @drop.prevent="onPanelDrop"
+      >
         <header class="workspace__bar"><span class="text-sm font-medium">Agent</span></header>
         <div class="flex flex-col gap-4 p-4">
           <AgentAddSource
+            ref="panelAdd"
             :busy="adding"
             :progress="addProgress"
+            :upload-progress="uploadProgress"
             :add="addSource"
+            :upload-pdf="uploadPdf"
             :cancel="cancelAdd"
             autofocus
             @added="onSourceAdded"
             @open="openSource"
           />
           <AgentSourceCard v-if="lastAdded" :source="lastAdded" @open="openSource" />
-          <p class="text-xs text-muted-foreground">PDF upload, pasted text and the agent run come next (F4–F6).</p>
+          <p class="text-xs text-muted-foreground">Pasted text and the agent run come next (F5–F6).</p>
         </div>
       </aside>
     </template>
@@ -322,17 +405,28 @@ function onRenamed(newSlug?: string) {
 
   <WikiDeleteDialog v-if="wiki" v-model:open="deleteOpen" :wiki="wiki" @deleted="navigateTo('/')" />
 
+  <WikiSourcePdfDialog
+    v-if="wiki && pdfHeader?.original"
+    v-model:open="pdfOpen"
+    :wiki-id="wiki.id"
+    :original="pdfHeader.original"
+    :title="pdfHeader.title"
+    :page="pdfPage"
+  />
+
   <!-- Narrow screens hide the agent panel; the same box opens here. -->
   <Dialog v-if="wiki" v-model:open="addSheetOpen">
     <DialogContent class="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Add a source</DialogTitle>
-        <DialogDescription>Paste a web address. The article is saved to this wiki’s sources.</DialogDescription>
+        <DialogDescription>Paste a web address or choose a PDF. It is saved to this wiki’s sources.</DialogDescription>
       </DialogHeader>
       <AgentAddSource
         :busy="adding"
         :progress="addProgress"
+        :upload-progress="uploadProgress"
         :add="addSource"
+        :upload-pdf="uploadPdf"
         :cancel="cancelAdd"
         autofocus
         hide-label
@@ -356,8 +450,11 @@ function onRenamed(newSlug?: string) {
 }
 .workspace__tree { border-right: 1px solid var(--app-border); }
 .workspace__agent { border-left: 1px solid var(--app-border); }
+.workspace__agent.is-drop { outline: 2px dashed var(--app-accent, #7c9ff0); outline-offset: -6px; }
 .workspace__filetree { flex: 1; min-height: 0; overflow: auto; border: 0; border-radius: 0; background: transparent; }
 .workspace__reader { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; background: var(--app-panel); }
+/* The reader's bar stays put, so "Open PDF" opens at the page being read. */
+.workspace__reader > .workspace__bar { position: sticky; top: 0; z-index: 2; flex-shrink: 0; background: var(--app-panel); }
 .workspace__bar {
   display: flex; align-items: center; gap: 8px; min-height: 45px; padding: 0 16px;
   border-bottom: 1px solid var(--app-border);

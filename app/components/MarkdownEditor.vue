@@ -9,6 +9,7 @@ import { history } from '@milkdown/kit/plugin/history'
 import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
 import { createSlugger } from '~~/shared/heading-anchor'
+import { markerPage, pageAnchor } from '~~/shared/page-anchor'
 import '@milkdown/kit/prose/view/style/prosemirror.css'
 import '@milkdown/kit/prose/tables/style/tables.css'
 
@@ -41,11 +42,24 @@ onMounted(async () => {
   if (props.readonly) addHeadingAnchors()
 })
 
-/** Read-only view: heading ids that match the ones citations use (raw/<slug>.md#<anchor>). */
+/**
+ * Read-only view: heading ids that match the ones citations use
+ * (raw/<slug>.md#<anchor>), and PDF page markers (F4.6) as dividers with
+ * `id="page-N"`.
+ */
 function addHeadingAnchors() {
   const slug = createSlugger()
   for (const h of root.value?.querySelectorAll('h1, h2, h3, h4, h5, h6') ?? []) {
     h.id = slug(h.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+  }
+  for (const p of root.value?.querySelectorAll('p') ?? []) {
+    const a = p.children.length === 1 && p.firstElementChild?.tagName === 'A' ? p.firstElementChild : null
+    if (!a || p.textContent?.trim() !== a.textContent?.trim()) continue
+    const n = markerPage(a.textContent ?? '', a.getAttribute('href'))
+    if (n === null) continue
+    p.id = pageAnchor(n)
+    p.classList.add('page-marker')
+    p.dataset.page = String(n)
   }
   const hash = decodeURIComponent(location.hash.slice(1))
   if (hash) root.value?.querySelector(`[id="${CSS.escape(hash)}"]`)?.scrollIntoView()

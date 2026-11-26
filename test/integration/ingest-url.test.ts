@@ -17,7 +17,7 @@ const { wikiRepo, CommitRuleError, repoPath } = await import('../../server/utils
 const { wikiStore } = await import('../../server/utils/wikis')
 const { blobStore, ensureBlobStoreReadySync } = await import('../../server/utils/blob-store')
 const { sourceStore, readManifest } = await import('../../server/utils/sources')
-const { isWikiLocked } = await import('../../server/utils/wiki-locks')
+const { isWikiLocked, tryLockWiki } = await import('../../server/utils/wiki-locks')
 const { ingestUrl, LIMITS } = await import('../../server/utils/ingest/url')
 
 const PORT = 4801
@@ -358,9 +358,11 @@ describe('F3 ingest from URL', () => {
   it('AC15 and delete: delete waits for the lock; purge removes the blob prefix', async () => {
     const id = await makeWiki('F3 purge test')
     await ingestUrl(id, { url: `${BASE}/article/purge` })
-    // Background maintenance still holds the lock right after the ingest.
-    if (isWikiLocked(id)) await expectCode(wikiStore.remove(OWNER, id, 'F3 purge test'), 'run_active')
+    // While an ingest (or its background maintenance) holds the lock, delete refuses.
     await unlocked(id)
+    const release = tryLockWiki(id)!
+    await expectCode(wikiStore.remove(OWNER, id, 'F3 purge test'), 'run_active')
+    release()
     await wikiStore.remove(OWNER, id, 'F3 purge test')
     expect(existsSync(path.join(process.env.BLOB_DATA_DIR!, id))).toBe(true) // trash keeps blobs
     await wikiStore.purge(id)

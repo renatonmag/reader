@@ -1,18 +1,40 @@
 import { z } from 'zod'
 import type { IngestProgress } from '~~/shared/types'
+import { ingestPdf } from '../../../../utils/ingest/pdf'
 import { ingestUrl } from '../../../../utils/ingest/url'
 
-const body = z.object({
-  kind: z.literal('url'),
-  url: z.string().min(1, 'Paste a web address.').max(4000, 'That address is too long.'),
-  instruction: z.string().max(500, 'Keep the instruction under 500 characters.').optional(),
-  allowDuplicate: z.boolean().optional(),
-})
+const instruction = z.string().max(500, 'Keep the instruction under 500 characters.').optional()
+
+const body = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('url'),
+    url: z.string().min(1, 'Paste a web address.').max(4000, 'That address is too long.'),
+    instruction,
+    allowDuplicate: z.boolean().optional(),
+  }),
+  // F4: a PDF already uploaded with `PUT …/uploads`.
+  z.object({
+    kind: z.literal('pdf'),
+    original: z.string().regex(/^[0-9a-f]{64}\.pdf$/, 'Upload the file again.'),
+    filename: z
+      .string()
+      .min(1)
+      .max(255)
+      .regex(/^[^\u0000-\u001f\u007f]+$/, 'That file name can’t be used.'),
+    instruction,
+    allowDuplicate: z.boolean().optional(),
+  }),
+])
+
+type Body = z.infer<typeof body>
+const ingest = (wikiId: string, input: Body, opts: Parameters<typeof ingestUrl>[2]) =>
+  input.kind === 'pdf' ? ingestPdf(wikiId, input, opts) : ingestUrl(wikiId, input, opts)
 
 /**
- * Adds a source (F3: URL kind). With `Accept: text/event-stream` it streams
- * `progress` events and ends with one `done` or `error` event; otherwise it
- * answers with the source as JSON when finished.
+ * Adds a source (F3: URL kind; F4: PDF kind, from a staged upload). With
+ * `Accept: text/event-stream` it streams `progress` events and ends with one
+ * `done` or `error` event; otherwise it answers with the source as JSON when
+ * finished.
  */
 export default defineWikiHandler(async (event, ownerId) => {
   const wiki = await wikiStore.get(ownerId, getRouterParam(event, 'id')!)
@@ -23,7 +45,7 @@ export default defineWikiHandler(async (event, ownerId) => {
     event.node.req.on('close', () => {
       if (!event.node.res.writableEnded) abort.abort()
     })
-    const source = await ingestUrl(wiki.id, input, { signal: abort.signal })
+    const source = await ingest(wiki.id, input, { signal: abort.signal })
     setResponseStatus(event, 201)
     return source
   }
@@ -35,7 +57,7 @@ export default defineWikiHandler(async (event, ownerId) => {
 
   void (async () => {
     try {
-      const source = await ingestUrl(wiki.id, input, {
+      const source = await ingest(wiki.id, input, {
         signal: abort.signal,
         onProgress: (p: IngestProgress) => void send('progress', p),
       })

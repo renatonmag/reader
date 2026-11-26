@@ -1,19 +1,19 @@
 # LLM Wiki
 
-A Nuxt 4 app where an agent turns sources into a linked markdown wiki. Specs live in `docs/` (PRD per feature: F1 login, F2 wiki lifecycle, F3 URL ingest). The original PDF reader prototype is at `/reader`.
+A Nuxt 4 app where an agent turns sources into a linked markdown wiki. Specs live in `docs/` (PRD per feature: F1 login, F2 wiki lifecycle, F3 URL ingest, F4 PDF ingest). The original PDF reader prototype is at `/reader`.
 
 ## Stack
 
 - **Nuxt 4** as a client-side SPA (`ssr: false`); Nitro serves the shell and `/api/*` only.
 - **Vue 3.5**, **TypeScript 6**, `vue-tsc` for type checks.
 - **Tailwind CSS 4** (Vite plugin) + **shadcn-vue** / **reka-ui** components in `app/components/ui` (no prefix: `<Button>`, not `<UiButton>`). Icons from `@lucide/vue`.
-- **Milkdown** for markdown editing, **pdfjs-dist** for the PDF reader.
+- **Milkdown** for markdown editing, **pdfjs-dist** for the PDF reader and for PDF ingest (F4), where it runs in a `worker_threads` worker loaded by path at runtime; `nuxt.config.ts` lists its files in `nitro.externals.traceInclude` so the build ships them.
 - **Vercel AI SDK v7** (`ai`, `@ai-sdk/vue`): `streamText` on the server, `useChat` on the client. The model is a stub (`server/utils/stub-model.ts`); `server/utils/llm.ts` is the only place that picks a model (`NUXT_LLM_MODE`).
 - **Better Auth** (+ passkey plugin) running inside Nitro at `/api/auth/*`. Single owner account, no sign-up. Every other `/api/*` route needs a session (`server/middleware/auth.ts`).
 - **Postgres via `pg`** (one pool in `server/utils/db.ts`, `search_path=app,public`). All app tables live in the `app` schema with RLS on and no Data API access. Supabase is only used as the Postgres host, not for its auth or APIs.
-- **Wikis on disk**: one bare git repo per wiki at `<WIKI_DATA_DIR>/<id>.git` (default `./data/wikis`), driven by the system `git` binary. Rows in `app.wiki` are kept in step with the repos. Sources (F3): markdown in git (`raw/<slug>.md` + the append-only `raw/sources.json`), fetched HTML and images in a content-addressed blob store (`BLOB_DATA_DIR`, default `./data/blobs`), rows in `app.source`. Binaries never go in git (`commitFiles` refuses them under `raw/`).
+- **Wikis on disk**: one bare git repo per wiki at `<WIKI_DATA_DIR>/<id>.git` (default `./data/wikis`), driven by the system `git` binary. Rows in `app.wiki` are kept in step with the repos. Sources (F3, F4): markdown in git (`raw/<slug>.md` + the append-only `raw/sources.json`), fetched HTML, uploaded PDFs and images in a content-addressed blob store (`BLOB_DATA_DIR`, default `./data/blobs`), rows in `app.source`. Binaries never go in git (`commitFiles` refuses them under `raw/`).
 - **zod** for validation; `tsx` runs the scripts in `scripts/`.
-- **Vitest** (`npm test`): unit tests, converter golden files in `test/fixtures/ingest/` (`npm run test:golden` rewrites them), and integration tests that need the local Supabase stack running.
+- **Vitest** (`npm test`): unit tests, converter golden files in `test/fixtures/ingest/` (`npm run test:golden` rewrites them; PDF fixtures are built in code by `test/helpers/make-pdf.ts`), and integration tests that need the local Supabase stack running.
 
 ## Supabase runs locally in Docker
 
@@ -60,7 +60,7 @@ Operator tasks that have no UI. They read `.env`, talk to the same Postgres and 
 - `app/pages/` — `index.vue` (wiki list), `w/[slug].vue` (wiki workspace), `login.vue`, `settings/security.vue`, `reader.vue` (PDF prototype)
 - `app/components/wiki/`, `app/composables/` — wiki UI and client state
 - `server/api/` — wiki, templates, chat and auth routes
-- `server/utils/` — auth, db, env, wiki repo/store, sources, blob store, LLM; `server/utils/ingest/` — URL ingest (safe fetch, conversion)
+- `server/utils/` — auth, db, env, wiki repo/store, sources, blob store, LLM; `server/utils/ingest/` — URL ingest (safe fetch, conversion), PDF ingest (worker reader, layout converter), shared commit/lock code
 - `server/templates/<id>/` — wiki templates (served as Nitro server assets)
 - `server/plugins/` — boot checks (auth env, git + data dir, blob dir, orphan and source sweeps)
 - `shared/types.ts` — types shared by app and server

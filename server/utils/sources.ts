@@ -22,6 +22,7 @@ interface Row {
   canonical_url: string | null
   word_count: number
   image_count: number
+  page_count: number | null
   instruction: string | null
   snapshot_of: string | null
   commit_sha: string
@@ -32,12 +33,14 @@ const toSummary = (r: Row): SourceSummary => ({
   id: r.id,
   kind: r.kind,
   path: r.path,
+  original: r.original,
   title: r.title,
   url: r.url,
   canonicalUrl: r.canonical_url,
   siteName: r.site_name,
   wordCount: r.word_count,
   imageCount: r.image_count,
+  pageCount: r.page_count,
   snapshotOf: r.snapshot_of,
   createdAt: r.created_at.toISOString(),
 })
@@ -82,7 +85,7 @@ export interface NewSource {
   entry: ManifestEntry
   markdown: string
   message: string
-  row: Omit<Row, 'commit_sha' | 'created_at' | 'wiki_id' | 'id' | 'kind' | 'path'>
+  row: Omit<Row, 'commit_sha' | 'created_at' | 'wiki_id' | 'id' | 'kind' | 'path' | 'page_count'> & { page_count?: number | null }
 }
 
 /**
@@ -110,8 +113,8 @@ async function commitAndRecord(wikiId: string, src: NewSource, now = new Date(),
   await afterCommit?.()
   const { rows } = await db().query<Row>(
     `insert into app.source (id, wiki_id, kind, path, original, title, site_name, url, canonical_url,
-       word_count, image_count, instruction, snapshot_of, commit_sha, created_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning *`,
+       word_count, image_count, page_count, instruction, snapshot_of, commit_sha, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning *`,
     [
       src.entry.id,
       wikiId,
@@ -124,6 +127,7 @@ async function commitAndRecord(wikiId: string, src: NewSource, now = new Date(),
       src.row.canonical_url,
       src.row.word_count,
       src.row.image_count,
+      src.row.page_count ?? null,
       src.row.instruction,
       src.row.snapshot_of,
       commit,
@@ -155,6 +159,25 @@ export function readFrontMatter(markdown: string): Record<string, string> {
   return out
 }
 
+const IMAGE_BLOB = /^[0-9a-f]{64}\.(png|jpg|gif|webp|avif)$/
+const PDF_BLOB = /^[0-9a-f]{64}\.pdf$/
+
+/**
+ * A blob the browser may fetch (F3.10, F4.14): an image listed as an asset, or
+ * a PDF listed as a PDF source's original, in this wiki's manifest on `main`.
+ * HTML originals and staged uploads never qualify. Null if not servable.
+ */
+export async function servableBlob(wikiId: string, file: string): Promise<{ bytes: Buffer; ext: string } | null> {
+  const image = IMAGE_BLOB.exec(file)
+  const pdf = PDF_BLOB.test(file)
+  if (!image && !pdf) return null
+  const manifest = await readManifest(wikiId)
+  const listed = pdf ? manifest.some((e) => e.kind === 'pdf' && e.hash === file) : manifest.some((e) => e.assets.includes(file))
+  if (!listed) return null
+  const bytes = await blobStore.get(wikiId, file)
+  return bytes ? { bytes, ext: pdf ? 'pdf' : image![1]! } : null
+}
+
 export const sourceStore = {
   commitAndRecord,
 
@@ -165,6 +188,15 @@ export const sourceStore = {
 
   async get(wikiId: string, id: string) {
     const { rows } = await db().query<Row>('select * from app.source where wiki_id = $1 and id = $2', [wikiId, id])
+    return rows[0] ? toSummary(rows[0]) : null
+  },
+
+  /** The newest source with this original blob (`<sha256>.pdf`), for the upload duplicate check (F4). */
+  async findByOriginal(wikiId: string, original: string) {
+    const { rows } = await db().query<Row>(
+      'select * from app.source where wiki_id = $1 and original = $2 order by created_at desc limit 1',
+      [wikiId, original],
+    )
     return rows[0] ? toSummary(rows[0]) : null
   },
 
@@ -221,8 +253,8 @@ export const sourceStore = {
         const commit = await wikiRepo.lastCommitFor(wikiId, e.path)
         await db().query(
           `insert into app.source (id, wiki_id, kind, path, original, title, site_name, url, canonical_url,
-             word_count, image_count, snapshot_of, commit_sha, created_at)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict do nothing`,
+             word_count, image_count, page_count, snapshot_of, commit_sha, created_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) on conflict do nothing`,
           [
             e.id,
             wikiId,
@@ -230,14 +262,15 @@ export const sourceStore = {
             e.path,
             e.hash ?? null,
             e.title,
-            fm.site_name ?? null,
+            fm.site_name ?? fm.author ?? null,
             fm.url ?? e.url ?? null,
             fm.canonical_url ?? null,
             Number(fm.word_count) || 0,
             e.assets.length,
+            Number(fm.pages) || null,
             e.snapshot_of && have.has(e.snapshot_of) ? e.snapshot_of : null,
             commit ?? 'unknown',
-            fm.fetched_at ? new Date(fm.fetched_at) : new Date(`${e.added}T00:00:00Z`),
+            fm.fetched_at || fm.added_at ? new Date((fm.fetched_at || fm.added_at)!) : new Date(`${e.added}T00:00:00Z`),
           ],
         )
         have.add(e.id)

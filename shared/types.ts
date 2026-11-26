@@ -100,12 +100,17 @@ export interface SourceSummary {
   siteName: string | null
   wordCount: number
   imageCount: number
+  /** The original's blob name (`<sha256>.<ext>`); null for pasted text. PDFs are served at `/api/wikis/:id/blobs/<original>`. */
+  original: string | null
+  /** PDF sources (F4): the number of pages; null for other kinds. */
+  pageCount: number | null
   snapshotOf: string | null
   createdAt: string
 }
 
 /** A step of `POST /api/wikis/:id/sources`, streamed over SSE. */
 export interface IngestProgress {
-  step: 'fetch' | 'extract' | 'images' | 'commit'
+  /** F3: fetch, extract, images. F4: upload (client side only), open, pages, build. Both: commit. */
+  step: 'fetch' | 'extract' | 'images' | 'upload' | 'open' | 'pages' | 'build' | 'commit'
   detail?: string
 }

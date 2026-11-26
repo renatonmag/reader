@@ -1,6 +1,6 @@
 # LLM Wiki
 
-A Nuxt 4 app where an agent turns your sources into a linked markdown wiki ([PRD](docs/PRD%20LLM%20Wiki%20Agent.md)). Built so far: sign-in (F1), creating, renaming and deleting wikis (F2), and adding sources by URL (F3). The original PDF reader prototype lives at `/reader`: it reads a PDF and starts chat threads about parts of it, built on the Vercel AI SDK (v7).
+A Nuxt 4 app where an agent turns your sources into a linked markdown wiki ([PRD](docs/PRD%20LLM%20Wiki%20Agent.md)). Built so far: sign-in (F1), creating, renaming and deleting wikis (F2), and adding sources by URL (F3) or PDF upload (F4). The original PDF reader prototype lives at `/reader`: it reads a PDF and starts chat threads about parts of it, built on the Vercel AI SDK (v7).
 
 ```
 ┌─────────────┬──────────────────────┬──────────────────────┐
@@ -74,6 +74,22 @@ Paste a URL into the agent panel ([PRD](docs/PRD%20F3%20URL%20Ingest.md)). The s
 
 After pulling F3, apply its migration with `npx supabase migration up`.
 
+## Sources from a PDF (F4)
+
+Drop a PDF on the agent panel, or pick one in its **PDF** tab ([PRD](docs/PRD%20F4%20PDF%20Ingest.md)). Up to 50 MB and 300 pages.
+
+1. The browser hashes the file and asks whether the wiki already has it (`GET …/sources?original=<sha256>.pdf`), then uploads it (`PUT /api/wikis/:id/uploads`, raw bytes). The PDF is stored byte for byte in the blob store as `<sha256>.pdf`, never in git.
+2. `POST …/sources { kind: 'pdf', original, filename }` converts it, with progress over SSE (*Reading page 37 of 212…*). pdf.js runs in a worker thread with a 1 GB heap cap and a 3-minute limit, so a hostile PDF can't block or crash the server.
+3. The markdown is committed like a URL source: `raw/<slug>.md` plus one manifest line, `Kind: pdf` and `Original`/`Filename`/`Pages` trailers.
+
+- The converter (`server/utils/ingest/pdf-convert.ts`) rebuilds paragraphs, reads two-column pages left then right, drops running headers, footers and page numbers, takes headings from the PDF's outline (or from font size and numbering), and keeps lists, captions and footnotes.
+- Every page starts with a marker line, `[Page 12](#page-12)`. The viewer draws it as a divider with that anchor, and **Open PDF** shows the original (pdf.js, scripting off) at the page you're reading.
+- Scanned PDFs (no text layer), password-protected and damaged files are refused with a reason. OCR is for later.
+- A failed or cancelled conversion keeps the upload, so **Try again** doesn't upload again. At most three unconverted uploads are kept per wiki; the boot sweep removes older ones after 24 h.
+- PDF fixtures are built in code (`test/helpers/make-pdf.ts`, `test/fixtures/ingest/pdf/specs.ts`), with golden markdown next to them.
+
+After pulling F4, apply its migration with `npx supabase migration up`.
+
 ## Using the PDF reader
 
 
@@ -107,10 +123,10 @@ and run with `NUXT_LLM_MODE=live`.
 | `app/components/wiki/` | New-wiki dialog and template picker, card, rename field, delete dialog |
 | `server/api/wikis/`, `server/api/templates.get.ts` | Wiki API |
 | `server/utils/wiki-repo.ts`, `server/utils/wikis.ts` | Git repo on disk; `app.wiki` rows kept in step with it |
-| `server/utils/ingest/` | F3: SSRF-safe fetch, HTML → markdown, images, `ingestUrl` |
+| `server/utils/ingest/` | F3: SSRF-safe fetch, HTML → markdown, images, `ingestUrl`. F4: `pdf-reader.ts` (pdf.js in a worker), `pdf-convert.ts` (layout → markdown), `ingestPdf`. Shared: `source-commit.ts` |
 | `server/utils/sources.ts`, `source-manifest.ts`, `blob-store.ts` | Source rows, `raw/sources.json`, content-addressed blobs |
-| `server/api/wikis/[id]/sources/`, `server/api/wikis/[id]/blobs/` | Add and list sources; serve source images |
-| `app/components/agent/` | Add-a-source box and result card |
+| `server/api/wikis/[id]/sources/`, `uploads.put.ts`, `blobs/` | Add and list sources; upload PDFs; serve source images and PDF originals |
+| `app/components/agent/` | Add-a-source box (Link / PDF tabs, drop zone) and result card |
 | `server/templates/` | The five wiki templates |
 | `app/pages/reader.vue` | PDF reader: three-column layout, PDF loading, creating threads |
 | `app/pages/login.vue`, `app/pages/settings/security.vue` | Sign-in; passkeys and signed-in devices |

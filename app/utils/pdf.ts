@@ -18,7 +18,8 @@ export type { PDFDocumentProxy }
 
 export function loadPdf(data: ArrayBuffer) {
   // pdf.js transfers the buffer to the worker, so hand it a copy.
-  return pdfjs.getDocument({ data: new Uint8Array(data.slice(0)) }).promise
+  // No XFA forms and no PDF scripts (pdf.js runs none without a scripting manager): sources are untrusted (F4).
+  return pdfjs.getDocument({ data: new Uint8Array(data.slice(0)), enableXfa: false }).promise
 }
 
 export async function getPageText(doc: PDFDocumentProxy, pageNumber: number) {

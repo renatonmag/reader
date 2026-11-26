@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileTextIcon } from '@lucide/vue'
+import { FileIcon, FileTextIcon } from '@lucide/vue'
 import { FileTreeFile, FileTreeFolder } from '@/components/ai-elements/file-tree'
 import type { TreeNode } from '~/composables/useBundles'
 
@@ -18,7 +18,8 @@ defineProps<{ node: TreeNode; selected: string | null }>()
     :class="{ 'is-selected': node.path === selected }"
   >
     <span class="size-4 shrink-0" />
-    <FileTextIcon class="size-4 shrink-0 text-muted-foreground" />
+    <FileIcon v-if="node.kind === 'pdf'" class="size-4 shrink-0 text-muted-foreground" aria-label="PDF" />
+    <FileTextIcon v-else class="size-4 shrink-0 text-muted-foreground" />
     <span class="truncate">{{ node.name.replace(/\.md$/i, '') }}</span>
   </FileTreeFile>
 </template>

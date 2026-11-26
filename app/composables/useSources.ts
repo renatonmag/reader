@@ -10,12 +10,28 @@ export interface AddSourceError {
   path?: string
   fetchedAt?: string
   title?: string
+  /** PDF duplicates: the blob name the earlier source already uses. */
+  original?: string
 }
 
-export interface AddSourceInput {
-  url: string
-  instruction?: string
-  allowDuplicate?: boolean
+export type AddSourceInput =
+  | { kind?: 'url'; url: string; instruction?: string; allowDuplicate?: boolean }
+  | { kind: 'pdf'; original: string; filename: string; instruction?: string; allowDuplicate?: boolean }
+
+/** Upload progress of a PDF (F4), in bytes. */
+export interface UploadProgress {
+  loaded: number
+  total: number
+}
+
+export const PDF_MAX_BYTES = 50 * 1024 * 1024
+
+const fail = (e: AddSourceError) => e
+
+/** `<sha256>.pdf`, the name the server will store the file under. */
+async function pdfBlobName(file: File) {
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  return `${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')}.pdf`
 }
 
 /** Reads `event:`/`data:` blocks from a text/event-stream response. */
@@ -41,25 +57,94 @@ async function* readEvents(res: Response) {
   }
 }
 
-/** A wiki's sources (F3) and adding one by URL, with streamed progress. */
+/** A wiki's sources (F3) and adding one by URL or PDF (F4), with streamed progress. */
 export function useSources(wikiId: Ref<string | null | undefined>) {
   const sources = ref<SourceSummary[]>([])
   const progress = ref<IngestProgress | null>(null)
+  const uploadProgress = ref<UploadProgress | null>(null)
   const busy = ref(false)
   let controller: AbortController | null = null
+  let xhr: XMLHttpRequest | null = null
 
   async function refresh() {
     if (!wikiId.value) return
     sources.value = await $fetch<SourceSummary[]>(`/api/wikis/${wikiId.value}/sources`)
   }
 
-  /** Adds a URL. Resolves with the source, or throws an `AddSourceError`. */
+  /**
+   * Uploads a PDF (F4): checks type and size, asks whether the wiki already has
+   * these bytes, then `PUT`s them with XHR so the upload reports progress.
+   * Resolves with the staged blob's name, or throws an `AddSourceError`
+   * (`duplicate` with the earlier source, before any upload).
+   */
+  async function uploadPdf(file: File): Promise<string> {
+    if (!wikiId.value) throw fail({ status: 0, error: 'invalid', message: 'No wiki open.' })
+    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
+      throw fail({ status: 415, error: 'not_a_pdf', message: 'This file isn’t a PDF.' })
+    }
+    if (file.size > PDF_MAX_BYTES) throw fail({ status: 413, error: 'too_large', message: 'This PDF is over 50 MB.' })
+    if (!file.size) throw fail({ status: 400, error: 'empty_upload', message: 'The file is empty.' })
+    busy.value = true
+    progress.value = { step: 'upload' }
+    uploadProgress.value = { loaded: 0, total: file.size }
+    try {
+      const name = await pdfBlobName(file)
+      const [earlier] = await $fetch<SourceSummary[]>(`/api/wikis/${wikiId.value}/sources`, { query: { original: name } })
+      if (earlier) {
+        throw fail({
+          status: 409,
+          error: 'duplicate',
+          message: `Already added as ${earlier.path}.`,
+          sourceId: earlier.id,
+          path: earlier.path,
+          fetchedAt: earlier.createdAt,
+          title: earlier.title,
+          original: name,
+        })
+      }
+      return await new Promise<string>((resolve, reject) => {
+        const req = new XMLHttpRequest()
+        xhr = req
+        req.open('PUT', `/api/wikis/${wikiId.value}/uploads`)
+        req.setRequestHeader('content-type', 'application/pdf')
+        req.responseType = 'json'
+        req.upload.onprogress = (e) => {
+          uploadProgress.value = { loaded: e.loaded, total: e.lengthComputable ? e.total : file.size }
+        }
+        req.onload = () => {
+          const body = req.response as { original?: string; data?: Partial<AddSourceError> } | null
+          if (req.status === 201 && body?.original) return resolve(body.original)
+          reject(
+            fail({
+              status: req.status,
+              error: body?.data?.error ?? 'internal',
+              message: body?.data?.message ?? 'The upload failed.',
+              ...body?.data,
+            } as AddSourceError),
+          )
+        }
+        req.onerror = () => reject(fail({ status: 0, error: 'network', message: 'Couldn’t reach the server. Check your connection.' }))
+        req.onabort = () => reject(fail({ status: 499, error: 'cancelled', message: 'Cancelled.' }))
+        req.send(file)
+      })
+    } catch (e) {
+      if ((e as AddSourceError).error) throw e
+      throw fail({ status: 0, error: 'network', message: 'Couldn’t reach the server. Check your connection.' })
+    } finally {
+      xhr = null
+      busy.value = false
+      progress.value = null
+      uploadProgress.value = null
+    }
+  }
+
+  /** Adds a URL, or converts an uploaded PDF. Resolves with the source, or throws an `AddSourceError`. */
   async function add(input: AddSourceInput): Promise<SourceSummary> {
     if (!wikiId.value) throw { status: 0, error: 'invalid', message: 'No wiki open.' } satisfies AddSourceError
     controller?.abort()
     controller = new AbortController()
     busy.value = true
-    progress.value = { step: 'fetch' }
+    progress.value = { step: input.kind === 'pdf' ? 'open' : 'fetch' }
     try {
       let res: Response
       try {
@@ -105,7 +190,8 @@ export function useSources(wikiId: Ref<string | null | undefined>) {
 
   function cancel() {
     controller?.abort()
+    xhr?.abort()
   }
 
-  return { sources, progress, busy, refresh, add, cancel }
+  return { sources, progress, uploadProgress, busy, refresh, add, uploadPdf, cancel }
 }

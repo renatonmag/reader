@@ -3,11 +3,19 @@ import { loadViewer, type PDFDocumentProxy } from '~/utils/pdf'
 import { findIgnoringWhitespace, groupHover, rangeOffsets, unwrapAll, wrapTextRange } from '~/utils/highlight'
 import type { PdfMark } from '~~/shared/types'
 
-const props = defineProps<{ doc: PDFDocumentProxy; selectedPages: number[]; marks: PdfMark[] }>()
+const props = defineProps<{
+  doc: PDFDocumentProxy
+  selectedPages: number[]
+  marks: PdfMark[]
+  /** Just reading (a wiki source's original, F4.15): no page checkboxes, no "Ask about selection". */
+  viewOnly?: boolean
+}>()
 const emit = defineEmits<{
   askSelection: [payload: { page: number; text: string; start?: number; end?: number }]
   togglePage: [page: number]
   openThread: [threadId: string]
+  /** Pages are measured and laid out; `reveal(page)` works from here on. */
+  ready: []
 }>()
 
 const scroller = ref<HTMLElement>()
@@ -31,12 +39,15 @@ async function measure() {
     out.push({ width: vp.width, height: vp.height })
   }
   sizes.value = out
-  // Fit the first page to the panel width.
+  // Fit the first page to the panel width, then again once the pages are laid
+  // out: the vertical scrollbar they bring narrows the panel.
+  fitWidth()
+  await nextTick()
   fitWidth()
 }
 
 function fitWidth() {
-  const avail = (scroller.value?.clientWidth ?? 800) - 48
+  const avail = (scroller.value?.clientWidth ?? 800) - 56 // padding, plus the page border
   const width = Math.max(...sizes.value.map((s) => s.width), 1)
   scale.value = Math.max(0.4, Math.min(3, +(avail / width).toFixed(2)))
 }
@@ -214,6 +225,7 @@ watch(
     await measure()
     await nextTick()
     observe()
+    emit('ready')
   },
   { immediate: true },
 )
@@ -282,6 +294,8 @@ function onPointerUp() {
   })
 }
 
+defineExpose({ reveal })
+
 function askSelection() {
   if (!bubble.value) return
   const { page, text, start, end } = bubble.value
@@ -311,6 +325,7 @@ function askSelection() {
       >
         <label class="pdf__page-label">
           <input
+            v-if="!viewOnly"
             type="checkbox"
             :checked="selectedPages.includes(i + 1)"
             @change="emit('togglePage', i + 1)"
@@ -333,7 +348,7 @@ function askSelection() {
       </div>
 
       <button
-        v-if="bubble"
+        v-if="bubble && !viewOnly"
         class="pdf__bubble"
         :style="{ left: `${bubble.x}px`, top: `${bubble.y}px` }"
         @mousedown.prevent
