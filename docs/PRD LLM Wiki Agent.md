@@ -64,21 +64,22 @@ A wiki is a folder of markdown files with a fixed layout, and the agent works on
 
 | Path | Contents | Who writes it |
 | --- | --- | --- |
-| `raw/` | Original sources converted to markdown, plus attachments; immutable | Ingest pipeline only |
+| `raw/` | Sources converted to markdown (immutable), plus `raw/sources.json`, a manifest of `{id, hash, url, title}`; original files (PDFs, images, attachments) live in R2 by content hash, not in git | Ingest pipeline only |
 | `wiki/` | Topic, entity and concept pages with `[[wikilinks]]` | Agent; user can edit |
 | `index.md` | Table of contents: every page with a one-line summary | Agent |
-| `log.md` | Chronological record of every run: what changed and why | Agent (append-only) |
 | `SCHEMA.md` | Steering file: page types, naming, tone, citation rules | User, starting from a template |
+
+There is no `log.md`: the git history is the log. Each run is one commit whose message records what changed and why, and the app shows it as the wiki's activity log. A constantly changing log file would add a new blob on every commit.
 
 **Page conventions.** Each page has YAML front matter (`type`, `sources`, `updated`, `confidence`), a summary paragraph, a body, and a Sources list. Every factual sentence links to a file in `raw/`.
 
 **Operations**
 
-- **Ingest.** Read one new source, extract entities, concepts, facts and contradictions, then create or update pages, `index.md` and `log.md`.
+- **Ingest.** Read one new source, extract entities, concepts, facts and contradictions, then create or update pages and `index.md`, and write the run's commit message.
 - **Query.** Answer a question from the wiki (reading `index.md` first, then relevant pages) with citations. The user can file the answer as a new page.
 - **Lint.** Health-check the wiki: broken links, orphan pages, duplicates, stale or contradictory claims, missing pages for frequently mentioned entities. Output is a list of proposed fixes.
 
-**Run.** Every operation is a *run*. A run produces a changeset (a git commit on a branch) that the user accepts, edits or rejects.
+**Run.** Every operation is a *run*. A run produces a changeset (a single git commit on a run branch) that the user accepts, edits or rejects.
 
 ## User stories and key flows
 
@@ -153,7 +154,7 @@ The agent runs on the Claude Agent SDK. It explores the wiki with a read-only sh
 **SDK configuration**
 
 - `permissionMode: "dontAsk"`: anything not allowed is denied, never prompted.
-- `allowedTools`: `mcp__wiki__*`, `Read`, `Glob`, `Grep`, plus scoped Bash rules for discovery: `Bash(ls *)`, `Bash(tree *)`, `Bash(find *)`, `Bash(rg *)`, `Bash(grep *)`, `Bash(cat *)`, `Bash(head *)`, `Bash(tail *)`, `Bash(wc *)`, `Bash(git log *)`, `Bash(git diff *)`.
+- `allowedTools`: `mcp__wiki__*`, `Read`, `Glob`, `Grep`, plus scoped Bash rules for discovery: `Bash(ls *)`, `Bash(tree *)`, `Bash(find *)`, `Bash(rg *)`, `Bash(grep *)`, `Bash(cat *)`, `Bash(head *)`, `Bash(tail *)`, `Bash(wc *)`. No `git` commands: the sandbox gets a plain snapshot with no `.git` (see Wiki storage).
 - `disallowedTools`: `Write`, `Edit`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Agent`, plus Bash deny patterns for writes, network and interpreters, such as `Bash(rm *)`, `Bash(curl *)`, `Bash(python *)`, `Bash(node *)`, `Bash(find * -exec *)`, `Bash(find * -delete*)`.
 - `settingSources: []`, so no settings file inside a workspace can change permissions.
 - A `PreToolUse` hook re-validates every Bash command (see Bash policy) and every wiki write.
@@ -170,7 +171,7 @@ The agent runs on the Claude Agent SDK. It explores the wiki with a read-only sh
 | `write_page(slug, markdown)` | Creates or replaces a page on the run branch | `.md` only; slug regex; 200 KB cap; front matter and Sources list required |
 | `edit_page(slug, old, new)` | Targeted string replace | Same as above |
 | `update_index(entries)` | Rewrites `index.md` | Schema-validated |
-| `append_log(entry)` | Appends to `log.md` | Append-only |
+| `set_run_summary(summary)` | Sets the run's commit message: what changed and why | Plain text; size cap; one per run (last call wins) |
 | `propose_fix(issue, changeset)` | Lint output | Never auto-applied |
 
 **Bash policy.** Bash is for discovery only. `rg` and `find` let the agent locate related pages and passages in one call instead of reading `index.md` and many pages, which cuts tokens and tool calls on large wikis. Permission rules match commands as written and can be sidestepped (for example `/bin/rm`), so they are a filter; the sandbox is the boundary.
@@ -182,7 +183,9 @@ The agent runs on the Claude Agent SDK. It explores the wiki with a read-only sh
 | Sandbox | Workspace mounted read-only; no network interface; non-root; empty environment, so no API keys; `/tmp` scratch with `noexec` |
 | Limits | 10 s timeout per command; 64 KB output cap (truncated, with a note to the agent); 2 CPUs, 1 GB memory, 100 processes per run |
 
-**Run lifecycle.** A worker checks out a branch, starts the SDK session with the operation prompt plus `SCHEMA.md` and `index.md`, streams events to the client, then commits the branch and opens a changeset. Runs cap at 40 tool calls and a per-run token budget.
+**Run lifecycle.** A worker creates a run branch and a `git worktree` for it from the wiki's bare repo, extracts a plain snapshot for the sandbox with `git archive HEAD | tar -x`, and starts the SDK session with the operation prompt plus `SCHEMA.md` and `index.md`. Write tools change files in the run's worktree only; nothing is committed per tool call. When the run ends, the worker commits once, using the run summary as the message, opens a changeset, and streams events to the client throughout. After the changeset is accepted (merged to main) or rejected, the run branch and worktree are deleted. Runs cap at 40 tool calls and a per-run token budget.
+
+The sandbox snapshot is taken at run start, so pages written during the run are visible to the agent through `read_page` and `search` (which read the worktree), not through Bash.
 
 **Model routing**
 
@@ -212,10 +215,26 @@ The API never runs the agent inline: it enqueues a run, the worker executes it a
 | Database | Postgres (Supabase or Neon) with row-level security | Auth, metadata, run state |
 | Queue | Postgres-backed queue (pg-boss) for MVP; managed queue later | No extra infra at first |
 | Agent worker | Separate Node process running the Claude Agent SDK (TypeScript) in a hardened container or sandbox-runtime, on one small VPS; never inside Nitro request handlers | Sandboxed Bash needs a host where you control containers |
-| Wiki storage | Bare git repo per wiki on a volume, mirrored to Cloudflare R2; raw files in R2 | History and rollback for free; R2 has no egress fees |
+| Wiki storage | Bare git repo per wiki on a volume (markdown only), mirrored to Cloudflare R2; original source files and images in R2 by content hash | History and rollback for free; markdown packs to a few MB; R2 has no egress fees |
 | Ingest | Readability-style HTML extraction, a PDF-to-markdown converter, transcript fetcher | Clean markdown in `raw/` |
 | Search | BM25 (SQLite FTS or Postgres full-text) per wiki; embeddings in v2 | Enough under \~2,000 pages |
 | Observability | Structured run logs, token and cost per run, error tracking | Cost control and debugging |
+
+**Wiki storage**
+
+Each wiki is a real git repo. Markdown history packs to a few MB; a large object store almost always means binaries, unpacked objects or churning files, so the storage design avoids all three.
+
+| Rule | Why |
+| --- | --- |
+| Only markdown and the `raw/sources.json` manifest go in git; PDFs, images and other originals go to R2 by content hash | Git can't delta-compress binaries and keeps every version forever |
+| `git maintenance start` on every repo, so history stays packed in the background | Each write otherwise stores a full zlib copy; packed markdown is often 10–50× smaller |
+| No `log.md`; commit messages are the log | A large file that changes on every commit adds a big blob each time |
+| One commit per run; run branches deleted after accept or reject; `gc.reflogExpire 7.days` and `gc.reflogExpireUnreachable now` | Fewer blobs, and `gc` can prune rejected runs quickly |
+| One bare repo per wiki plus `git worktree add` per run; the sandbox gets a `git archive` snapshot with no `.git` | No full clone per run duplicating the object store |
+
+New wiki repos get these settings at creation (F2). Diagnose a repo that has grown with `git count-objects -vH` and a listing of the largest blobs (`git rev-list --objects --all | git cat-file --batch-check='%(objectsize) %(rest)' | sort -n | tail -20`); a one-time `git gc --aggressive --prune=now` cleans up what is already there. Binaries already committed stay in history until it is rewritten with `git filter-repo --path raw/ --invert-paths`, run on a backup copy first.
+
+Export (F12) assembles the zip from the repo plus the originals fetched from R2, so the vault stays complete.
 
 ## Security, safety and trust
 
@@ -224,7 +243,7 @@ The worst a misbehaving or prompt-injected agent can do is propose a bad page, w
 | Threat | Mitigation |
 | --- | --- |
 | Agent runs harmful shell commands | Bash limited to read-only discovery commands by rules and a hook; commands run in the sandbox with the workspace read-only, no network, non-root, and resource limits (see Agent design) |
-| Writes outside the wiki | Bash sees the workspace read-only, so all writes go through custom tools that accept slugs, not paths; hook rejects anything outside `wiki/`, `index.md`, `log.md` |
+| Writes outside the wiki | Bash sees the workspace read-only, so all writes go through custom tools that accept slugs, not paths; hook rejects anything outside `wiki/` and `index.md` |
 | Prompt injection in a source ("ignore instructions...") | Sources wrapped as untrusted data in the prompt; no network tool for the agent; all output goes through human review |
 | Data exfiltration via fetch | No fetch tool, and the sandbox has no network, so \`curl\` or a script inside Bash cannot reach out. Only the ingest pipeline fetches, and only URLs you submitted |
 | XSS through agent-written markdown | Render with raw HTML disabled; sanitize with DOMPurify; block `javascript:` and `data:` links |
@@ -250,7 +269,8 @@ Targets for your own daily use; the security targets apply even with one user.
 | Model cost | Under $0.10 per 5,000-word source ingested; under $0.02 per query (p50) |
 | Infra cost | Under $5/month excluding model spend |
 | Availability | Best effort; agent runs retry after provider outages |
-| Durability | Every accepted changeset persisted in git plus nightly object-storage backup |
+| Durability | Every accepted changeset persisted in git plus nightly object-storage backup; source originals in R2 by content hash |
+| Storage size | Wiki git repo stays in the low MB for markdown-only history (packed, binaries excluded) |
 | Scale | One user, up to 20 wikis, one agent run at a time |
 | Accessibility | WCAG 2.1 AA for reader and review screens |
 | Browsers | Latest Chrome, Safari, Firefox, Edge; responsive down to 375 px wide |
@@ -312,6 +332,6 @@ The biggest risk is trust: if users stop reading diffs and the wiki drifts from 
 
 **Open questions**
 
-- [ ] Store wikis as real git repos per wiki, or as versioned rows in Postgres with a git-compatible export?
+- [x] Store wikis as real git repos per wiki, or as versioned rows in Postgres with a git-compatible export? **Decided (Nov 26, 2026): real git repos**, kept small by the rules in Wiki storage.
 - [ ] Is review-before-merge always on, or do you want an auto-accept mode for wikis you trust?
 - [ ] Do you need non-English wikis (templates and lint rules are English-first)?

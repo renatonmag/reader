@@ -56,10 +56,6 @@ export function seedFiles(template: WikiTemplate, wikiName: string, date = new D
       path: 'index.md',
       content: `# Index\n\nEvery page in this wiki, with a one-line summary. The agent keeps this list up to date.\n\n<!-- One line per page: - [[slug]]: summary -->\n`,
     },
-    {
-      path: 'log.md',
-      content: `# Log\n\nWhat changed in this wiki and why, newest last. The agent only appends to it.\n\n## ${createdDate} · Created\n\nCreated from the *${template.name}* template.\n`,
-    },
     { path: 'raw/.gitkeep', content: '' },
   ]
 }

@@ -44,7 +44,7 @@ Passkeys can be added under the account menu (bottom-left) → **Security**. Sig
 
 ## Wikis (F2)
 
-Each wiki is a bare git repo at `<WIKI_DATA_DIR>/<id>.git` (default `./data/wikis`) plus a row in `app.wiki` ([PRD](docs/PRD%20F2%20Wiki%20Lifecycle.md)). The server needs the `git` binary. A new wiki's first commit holds `SCHEMA.md`, `index.md`, `log.md`, `wiki/welcome.md` and `raw/`, seeded from a template in `server/templates/<id>/`.
+Each wiki is a bare git repo at `<WIKI_DATA_DIR>/<id>.git` (default `./data/wikis`) plus a row in `app.wiki` ([PRD](docs/PRD%20F2%20Wiki%20Lifecycle.md)). The server needs the `git` binary. A new wiki's first commit holds `SCHEMA.md`, `index.md`, `wiki/welcome.md` and `raw/` (there is no `log.md`; commit messages are the log), seeded from a template in `server/templates/<id>/`.
 
 Renaming changes only the name and URL (old URLs redirect). Deleting needs the wiki's name typed, then moves the repo to `<WIKI_DATA_DIR>/.trash/`:
 

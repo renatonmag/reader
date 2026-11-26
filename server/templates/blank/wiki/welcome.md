@@ -26,4 +26,4 @@ This page is a guide, not knowledge, so it is the one page without sources. Dele
 
 - `SCHEMA.md` tells the agent what kinds of pages to write and how. Change it if the pages aren't what you want.
 - `index.md` lists every page with a one-line summary. The agent keeps it up to date.
-- `log.md` records every change and why. The agent only appends to it.
+- Each agent run is one commit in the wiki's history, with a message saying what changed and why.
