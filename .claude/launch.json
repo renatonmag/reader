@@ -11,6 +11,33 @@
       "port": 3000
     },
     {
+      "name": "dev-agent-fake",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "AGENT_RUNTIME=fake",
+        "FAKE_AGENT_DELAY_MS=700",
+        "npx",
+        "nuxt",
+        "dev",
+        "--port",
+        "3000"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "dev-agent-record",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "AGENT_RECORD_DIR=test/fixtures/agent/recorded",
+        "npx",
+        "nuxt",
+        "dev",
+        "--port",
+        "3000"
+      ],
+      "port": 3000
+    },
+    {
       "name": "dev-3001",
       "runtimeExecutable": "env",
       "runtimeArgs": [

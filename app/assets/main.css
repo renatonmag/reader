@@ -340,6 +340,12 @@ ol { list-style: decimal; }
   word-wrap: break-word; white-space: pre-wrap;
 }
 .md-editor__doc > :first-child { margin-top: 0; }
+/* F5: placeholders in an empty title and body of a pasted-text source. */
+.md-editor__doc .is-placeholder::before {
+  content: attr(data-placeholder);
+  float: left; height: 0; pointer-events: none;
+  color: var(--md-muted); font-weight: inherit;
+}
 .md-editor__doc ::selection { background: rgb(124 159 240 / 0.4); }
 .md-editor__doc p { margin: 0 0 0.9em; }
 .md-editor__doc h1, .md-editor__doc h2, .md-editor__doc h3,

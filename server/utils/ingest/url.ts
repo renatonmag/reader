@@ -5,7 +5,7 @@ import type { IngestProgress, SourceSummary } from '../../../shared/types'
 import { blobName, blobStore } from '../blob-store'
 import { readManifest, sourceSlug, sourceStore, newSourceId } from '../sources'
 import { WikiError } from '../../lib/wiki'
-import { duplicateError, frontMatter, isoSeconds, sourceActivityTitle, sourceDetails, startIngest, type IngestOptions } from './session'
+import { duplicateError, frontMatter, isoSeconds, sourceActivityTitle, sourceDetails, startIngest, autoRun, type IngestOptions } from './session'
 import { canonicalForm, extractHtml, extractText, normalizeUrl, tidy, type Extracted } from './convert'
 import { sniffImage } from './images'
 import { checkUrl, safeFetch, timeoutError } from './safe-fetch'
@@ -243,6 +243,7 @@ export async function ingestUrl(wikiId: string, input: IngestUrlInput, opts: Ing
           },
           markdown,
           title: sourceActivityTitle(meta.title),
+          afterRow: autoRun(opts),
           details,
           row: {
             original: originalName,

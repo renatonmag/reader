@@ -10,7 +10,7 @@ import { newSourceId, readManifest, sourceSlug, sourceStore } from '../sources'
 import { WikiError } from '../../lib/wiki'
 import { convertPdf } from './pdf-convert'
 import { readPdf } from './pdf-reader'
-import { duplicateError, frontMatter, isoSeconds, sourceActivityTitle, sourceDetails, startIngest, type IngestOptions } from './session'
+import { duplicateError, frontMatter, isoSeconds, sourceActivityTitle, sourceDetails, startIngest, autoRun, type IngestOptions } from './session'
 
 export const PDF_LIMITS = {
   bytes: 50 * 1024 * 1024,
@@ -186,6 +186,7 @@ export async function ingestPdf(wikiId: string, input: IngestPdfInput, opts: Ing
         },
         markdown,
         title: sourceActivityTitle(doc.title),
+        afterRow: autoRun(opts),
         details: sourceDetails({
           original,
           filename,

@@ -9,6 +9,8 @@ export interface TreeNode {
   children?: TreeNode[]
   /** Wiki sources (F4): PDF sources get their own icon. */
   kind?: 'url' | 'pdf' | 'text'
+  /** F6: the source's ingest status, shown as a dot. */
+  ingest?: import('~~/shared/types').SourceIngest
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined

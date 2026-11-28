@@ -188,10 +188,35 @@ export function useSources(wikiId: Ref<string | null | undefined>) {
     }
   }
 
+  /** **New page** (F5): an empty pasted-text source, created on disk at once. */
+  async function createText(instruction?: string): Promise<SourceSummary> {
+    if (!wikiId.value) throw { status: 0, error: 'invalid', message: 'No wiki open.' } satisfies AddSourceError
+    const source = await $fetch<SourceSummary>(`/api/wikis/${wikiId.value}/sources`, {
+      method: 'POST',
+      body: { kind: 'text', instruction: instruction || undefined },
+    }).catch((e) => {
+      throw { status: e?.statusCode ?? 0, error: apiErrorCode(e) ?? 'internal', message: apiErrorMessage(e, 'Couldn’t create the page.') } satisfies AddSourceError
+    })
+    sources.value = [source, ...sources.value]
+    return source
+  }
+
+  /** Deletes a pasted-text source (F5). `auto`: the page was left empty, and only goes if it still is. */
+  async function removeText(id: string, opts: { auto?: boolean } = {}) {
+    if (!wikiId.value) return
+    await $fetch(`/api/wikis/${wikiId.value}/sources/${id}`, { method: 'DELETE', query: opts.auto ? { auto: '1' } : undefined })
+    sources.value = sources.value.filter((s) => s.id !== id)
+  }
+
+  /** Keeps the list's title and word count in step with a text source's saves. */
+  function patch(id: string, fields: Partial<SourceSummary>) {
+    sources.value = sources.value.map((s) => (s.id === id ? { ...s, ...fields } : s))
+  }
+
   function cancel() {
     controller?.abort()
     xhr?.abort()
   }
 
-  return { sources, progress, uploadProgress, busy, refresh, add, uploadPdf, cancel }
+  return { sources, progress, uploadProgress, busy, refresh, add, uploadPdf, cancel, createText, removeText, patch }
 }

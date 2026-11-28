@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The result of adding a source (F3.11). With F6 this becomes the start of the agent run.
+// The result of adding a source (F3.11), when no agent run was started for it (F6: else the run card shows it).
 import { FileIcon, FileTextIcon } from '@lucide/vue'
 import type { SourceSummary } from '~~/shared/types'
 
@@ -23,12 +23,12 @@ const site = computed(() => {
       <span class="min-w-0">{{ source.title }}</span>
     </button>
     <p class="text-xs text-muted-foreground">
-      <span v-if="site">{{ site }} · </span><span v-if="source.pageCount"
+      <span v-if="source.kind === 'text'">Pasted · </span><span v-if="site">{{ site }} · </span><span v-if="source.pageCount"
         >{{ source.pageCount.toLocaleString() }} {{ source.pageCount === 1 ? 'page' : 'pages' }} · </span
       >{{ source.wordCount.toLocaleString() }} words<span v-if="source.imageCount">
         · {{ source.imageCount }} {{ source.imageCount === 1 ? 'image' : 'images' }}</span
       >
     </p>
-    <p class="text-xs text-muted-foreground">Agent ingest arrives with F6.</p>
+    <AgentIngestChip :ingest="source.ingest" :kind="source.kind" />
   </article>
 </template>

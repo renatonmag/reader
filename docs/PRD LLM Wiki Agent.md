@@ -126,7 +126,7 @@ P0 ships in the MVP, P1 in v1 public launch, P2 later.
 | F3 | Ingest from URL (HTML to markdown, images saved locally) | P0 |
 | F4 | Ingest from PDF upload (text extraction; up to 50 MB / 300 pages) | P0 |
 | F5 | Ingest from pasted text | P0 |
-| F6 | Agent ingest run with live streaming of plan and page writes | P0 |
+| F6 | Agent ingest run with live streaming of plan and page writes ([PRD](./PRD%20F6%20Agent%20Ingest%20Run.md)) | P0 |
 | ~~F7~~ | ~~Changeset review~~. Dropped: run changes apply without review ([Wiki Storage Without Git](./PRD%20Wiki%20Storage%20Without%20Git.md)) | — |
 | F8 | Wiki reader: rendered markdown, `[[wikilinks]]`, backlinks, page tree, search | P0 |
 | F9 | Manual page editing (Milkdown WYSIWYG markdown editor; saves plain markdown) | P0 |
@@ -153,6 +153,8 @@ The agent runs on the Claude Agent SDK. It explores the wiki with a read-only sh
 
 **SDK configuration**
 
+- Auth: the owner's Claude subscription, through a `claude setup-token` token in `CLAUDE_CODE_OAUTH_TOKEN`, with `ANTHROPIC_API_KEY` as the fallback. The model proxy on the host holds the credential, and it never enters the sandbox. This works only while the app has one user; see [F6](./PRD%20F6%20Agent%20Ingest%20Run.md), *Auth*.
+- **First version (F6):** the SDK runs in a Docker container per run, with Claude Code's built-in tools (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`) working on a copy of the wiki. When the run ends, the host keeps only the changes to `wiki/` and `index.md` and applies them as one change. The custom `wiki` tools, write-time checks and the Bash rules below are later hardening (F6.24). See [F6](./PRD%20F6%20Agent%20Ingest%20Run.md), *The sandbox*.
 - `permissionMode: "dontAsk"`: anything not allowed is denied, never prompted.
 - `allowedTools`: `mcp__wiki__*`, `Read`, `Glob`, `Grep`, plus scoped Bash rules for discovery: `Bash(ls *)`, `Bash(tree *)`, `Bash(find *)`, `Bash(rg *)`, `Bash(grep *)`, `Bash(cat *)`, `Bash(head *)`, `Bash(tail *)`, `Bash(wc *)`. The sandbox gets the wiki folder mounted read-only (see Wiki storage).
 - `disallowedTools`: `Write`, `Edit`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Agent`, plus Bash deny patterns for writes, network and interpreters, such as `Bash(rm *)`, `Bash(curl *)`, `Bash(python *)`, `Bash(node *)`, `Bash(find * -exec *)`, `Bash(find * -delete*)`.

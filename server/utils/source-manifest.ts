@@ -32,7 +32,8 @@ export function parseManifest(text: string | null): ManifestEntry[] {
   return z.array(manifestEntrySchema).parse(JSON.parse(text))
 }
 
-function line(entry: ManifestEntry) {
+/** An entry as its manifest line (keys in a fixed order), for exact comparisons. */
+export function line(entry: ManifestEntry) {
   const ordered: Record<string, unknown> = {}
   for (const k of KEY_ORDER) if (entry[k] !== undefined) ordered[k] = entry[k]
   return JSON.stringify(ordered)

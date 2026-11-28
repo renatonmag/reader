@@ -122,10 +122,11 @@ interface ChangeOptions {
   afterJournal?: () => void                                // test hooks: a throw acts like a crash
   afterApply?: () => Promise<void> | void
   now?: Date
+  mergeInto?: 'editing-session'                            // F5: fold a source.edited into the open session row (see Activity log)
 }
 
 interface Change {
-  kind: 'source.added' | 'run.applied' | 'page.edited'
+  kind: 'source.added' | 'source.edited' | 'source.deleted' | 'run.applied' | 'page.edited'
   actor: 'ingest' | 'agent' | 'owner'
   title: string                                           // "Add source: …", the run summary, …
   details?: Record<string, unknown>                       // what the commit trailers held: sourceId, url, instruction, runId…
@@ -149,10 +150,10 @@ Templates are read with Nitro's `useStorage`, which plain Node can't use, so `cr
 
 The rules are what `commitFiles` and `checkRawRule` enforced, plus the actors runs and editing need. Every change is checked against the wiki's current files before anything is written.
 
-| Path | `ingest` | `agent` (F6) | `owner` (F9) |
+| Path | `ingest` | `agent` (F6) | `owner` (F5, F9) |
 | --- | --- | --- | --- |
-| `raw/<slug>.md` | Add only. Never replace or delete | No | No |
-| `raw/sources.json` | Replace only with an append-only change (`assertAppendOnly`) | No | No |
+| `raw/<slug>.md` | Add only. Never replace or delete | No | Text sources only (F5): add, replace, delete, when the manifest entry for that path has `kind: "text"` |
+| `raw/sources.json` | Replace only with an append-only change (`assertAppendOnly`) | No | Text sources only (F5): append a `kind: "text"` entry, change the `title` of one, or remove one whose file is deleted in the same change |
 | `wiki/**/*.md` | No | Add, replace, delete | Add, replace, delete |
 | `index.md` | No | Replace | Replace |
 | `SCHEMA.md` | No | No | Replace |
@@ -167,6 +168,14 @@ On every path:
 
 A broken rule throws `ChangeRuleError` (`422 rule`) naming the path, and nothing is written.
 
+**Text sources (F5).** Pasted text has no original to stay faithful to, so the owner edits it in place: F5 saves the file 400 ms after typing stops. URL and PDF sources keep the add-only rule. `checkTextSourceEdit` in `rules.ts` enforces the owner column above:
+
+- The `kind` comes from the *current* manifest on disk, never from the change, so a change can't make a URL or PDF source editable by calling it text. A new entry being appended must itself be `kind: "text"`.
+- In `raw/sources.json`, every entry other than the one being edited must stay byte-identical, and so must every field of that entry except `title`. Removing an entry is allowed only for a `kind: "text"` entry whose `raw/<slug>.md` is deleted in the same change.
+- A replace or delete of `raw/<slug>.md` with no matching `kind: "text"` entry fails, whatever else the change holds.
+
+The check reads the same manifest `change()` already reads for `assertAppendOnly`, so it adds no I/O.
+
 ### Applying a change: the journal
 
 A change touches several files (a source is the markdown plus the manifest, a run is many pages), and the filesystem has no multi-file transaction. A redo journal gives one:
@@ -174,7 +183,7 @@ A change touches several files (a source is the markdown plus the manifest, a ru
 1. **Validate** against the rules and the current files.
 2. **Journal:** write `.journal/<wikiId>/<changeId>.json` with the full change (every put's content and every delete), fsync the file and its directory. From here on, the change *will* happen.
 3. **Apply:** for each put, write `<file>.<rand>.tmp` in the target directory, fsync it, then `rename` it over the target. Then do the deletes. `raw/sources.json` and `index.md` go last, so a reader that sees the new manifest always finds the files it names.
-4. **Record:** one Postgres transaction inserts the activity row (id = change id), sets `app.wiki.updated_at`, and runs `inTx`.
+4. **Record:** one Postgres transaction inserts the activity row (id = change id), or with `mergeInto` updates the open session row (see *Activity log*), sets `app.wiki.updated_at`, and runs `inTx`.
 5. **Clear:** delete the journal file.
 
 **Recovery.** At boot, before any request is served, `sweep.ts` replays every journal file it finds: it repeats step 3 (puts overwrite and deletes ignore missing files, so a replay is safe to run twice), inserts the activity row with `on conflict do nothing`, and deletes the journal file. The rules are not checked again, since they passed before the journal was written. `inTx` work is not replayed: the source sweep already re-creates missing `app.source` rows from the manifest (F3.16), and it now also fills in `change_id` from the activity row's `details.sourceId`.
@@ -208,6 +217,8 @@ create table app.wiki_lock (
 | a run (F6) | `409 run_active` | `409 run_active` | Allowed | `409 run_active` | Allowed |
 | an edit save | `409 busy` (milliseconds) | `409 busy` | Allowed | `409 busy` | Allowed |
 
+F5's text-source saves take an `edit` lease (`{ kind: 'edit', id: sourceId }`) for each save and release it at once, so the lease is held for milliseconds, every 400 ms to 2 s while the owner types. Saves that get `409 busy` retry with backoff on the client; `409 run_active` makes the editor read-only until the run ends.
+
 ### Activity log (`app.wiki_activity`)
 
 ```sql
@@ -217,7 +228,8 @@ create table app.wiki_activity (
   at        timestamptz not null default now(),
   kind      text not null check (kind in (
               'wiki.created', 'wiki.renamed', 'wiki.deleted', 'wiki.restored',
-              'source.added', 'run.applied', 'run.discarded', 'page.edited')),
+              'source.added', 'source.edited', 'source.deleted',            -- edited, deleted: F5 text sources
+              'run.applied', 'run.discarded', 'page.edited')),
   actor     text not null check (actor in ('owner', 'ingest', 'agent', 'system')),
   title     text not null check (char_length(title) between 1 and 200),
   details   jsonb not null default '{}',
@@ -227,8 +239,10 @@ create index wiki_activity_wiki_at on app.wiki_activity (wiki_id, at desc, id de
 -- RLS on, no policies, and the same revoke block as the other app tables.
 ```
 
-- Every `change()` writes one row with `files` filled in. Lifecycle operations write rows with no files (`wiki.renamed` keeps `{ from, to }` in `details`).
-- `details` takes over the commit trailers. For `source.added`: `{ sourceId, kind, url?, instruction?, snapshotOf? }`. For `run.applied`: `{ runId, operation, toolCalls, tokens }`.
+- Every `change()` writes one row with `files` filled in, except a `source.edited` change with `mergeInto` (below). Lifecycle operations write rows with no files (`wiki.renamed` keeps `{ from, to }` in `details`).
+- `details` takes over the commit trailers. For `source.added`: `{ sourceId, kind, url?, instruction?, snapshotOf? }`. For `source.edited`: `{ sourceId, words, saves, since }`. For `source.deleted`: `{ sourceId, title }`. For `run.applied`: `{ runId, operation, toolCalls, tokens }`.
+- **Editing sessions (F5).** A text source is saved every 400 ms to 2 s while the owner types, so one row per save would log about 1,800 rows an hour. With `mergeInto: 'editing-session'`, a `source.edited` change updates the wiki's latest activity row instead of inserting one, when that row is a `source.edited` for the same source, is less than 10 minutes old, and nothing else has been logged on the wiki since. The update moves `at` forward, sets `title` to the latest one, adds `raw/sources.json` to `files` if this save changed the title, and counts `details.saves` up. Otherwise a new row is inserted. The journal and the file write still happen on every save, so crash safety is unchanged. A replayed journal of a merged save inserts its own row (`on conflict do nothing`), which at worst splits one session into two rows.
+- **Empty pages (F5).** When an empty text source that was never edited is deleted automatically (the owner clicked **New page** and left), the change deletes its `source.added` row instead of logging a `source.deleted`, so a stray click leaves no trace.
 - `run.discarded` records a run that failed or was cancelled, with no files, so the log explains why nothing changed.
 - Rows are deleted with the wiki on purge (cascade). The log is not rebuildable from disk, so Postgres backups cover it.
 - `GET /api/wikis/:id/activity?before=<id>&limit=50` returns entries newest first (P0). The Activity view uses it (P1).
@@ -279,6 +293,8 @@ F6 builds on this contract and doesn't touch storage:
 | S.11 | `stage()` and the `agent` rules, ready for F6 (built and tested; nothing calls it until F6) | P1 (with F6) |
 | S.12 | Activity view in the workspace | P1 |
 | S.13 | Client: disable ingest and editing on `409 run_active` with the banner (wired up for real by F6) | P1 |
+| S.14 | Text-source rules for the `owner` actor: `checkTextSourceEdit` (replace and delete `raw/<slug>.md` and edit its manifest `title`, only for `kind: "text"`) | P0 (with F5) |
+| S.15 | Activity kinds `source.edited` and `source.deleted` (migration on the `kind` check); `mergeInto: 'editing-session'`; removing the `source.added` row when an empty page is deleted automatically | P0 (with F5) |
 
 ## Existing data
 
@@ -318,6 +334,8 @@ S.9 catches a skipped step 2: a leftover `<id>.git` stops the server at boot wit
 10. With a leftover `<id>.git` directory in `WIKI_DATA_DIR`, the server refuses to boot and names *Existing data*.
 11. `GET /api/wikis/:id/activity` returns entries newest first and pages with `before`.
 12. Nothing under `server/`, `app/`, `scripts/` or `shared/` mentions git, commits or SHAs.
+13. (F5) An `owner` change can replace and delete `raw/<slug>.md` and change its manifest `title` when the entry is `kind: "text"`. The same change on a `kind: "url"` or `kind: "pdf"` entry, a change to any other field or any other entry of the manifest, or a manifest entry removed without deleting its file fails with `422 rule` and writes nothing.
+14. (F5) 300 `source.edited` changes with `mergeInto` for one source within 10 minutes leave one activity row with `details.saves = 300`. A change to another source, or a gap over 10 minutes, starts a new row.
 
 ## Test plan
 
@@ -328,7 +346,7 @@ S.9 catches a skipped step 2: a leftover `<id>.git` stops the server at boot wit
 
 ## Status (Nov 27, 2026)
 
-P0 (S.1–S.10) and S.11 are built. S.12 (Activity view) and S.13 (client banner on `409 run_active`) are not: there's no run yet to trigger S.13, and the activity endpoint is ready for S.12. Tests: `test/unit/wiki-rules.test.ts`, `test/integration/wiki-storage.test.ts`, and the F3 and F4 integration tests moved off git.
+P0 (S.1–S.10) and S.11 are built. S.12 (Activity view) and S.13 (client banner on `409 run_active`) are not: there's no run yet to trigger S.13, and the activity endpoint is ready for S.12. S.14 and S.15 were built with F5 (`checkTextSourceEdit` in `rules.ts`; `mergeInto` and `forgetSource` in `changes.ts`; migration `20261128120000_source_text.sql`), tested in `test/unit/text-source.test.ts` and `test/integration/ingest-text.test.ts`. Tests: `test/unit/wiki-rules.test.ts`, `test/integration/wiki-storage.test.ts`, and the F3 and F4 integration tests moved off git.
 
 ## Rollout
 
@@ -348,10 +366,12 @@ Estimate: 3 days. About a day for the library core (journal, rules, lease), a da
 | **A bad run can't be undone.** No review and no history means a run that rewrites pages badly is permanent | Accepted for now. The cheapest fix when it matters is a P2 "undo last run": keep the previous content of each file a run changes for 7 days, next to its activity row |
 | Activity log and files drift apart (a row with no change, or the reverse) | Both are written by `change()` only, and the journal replay re-inserts the row; the log is a record, not a source of truth for content |
 | Data loss with no history to fall back on | Back up `WIKI_DATA_DIR` and Postgres together (durability work); the directory is easy to copy |
-| F5 was specified on top of commits | Do this before F5, and update the F5 PRD in step 6 of *Rollout* |
+| F5 was specified on top of commits | Done: the F5 PRD now uses changes and activity rows |
+| Editable text sources (F5) weaken "sources are immutable" | Limited to `kind: "text"` by a rule that reads the manifest on disk; URL and PDF sources stay add-only. F6 records the hash it ingested so a later edit shows up as *Changed since the agent read it* |
 
 ## Decisions
 
 - [x] Can a source be added while a run is active? **No.** One lease covers every write (see *The lease*). Revisit if runs get long.
 - [x] Convert existing wikis or drop them? **Drop them.** There is no conversion script (see *Existing data*).
 - [x] Log reads (page views, queries)? **No.** The activity log records changes only.
+- [x] Can the owner edit a source in place? **Only pasted text (F5).** Saves go straight to `raw/<slug>.md`, 400 ms after typing stops, with no draft step; URL and PDF sources stay add-only.

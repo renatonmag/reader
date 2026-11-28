@@ -2,6 +2,8 @@
 // one deadline that the client going away also trips, the change and row
 // through `sourceStore.addSource`, and the front-matter and activity formats.
 import type { IngestProgress, SourceSummary } from '../../../shared/types'
+import type pg from 'pg'
+import { enqueueInTx } from '../../lib/agent'
 import { WikiError, wikiAt, type Lease } from '../../lib/wiki'
 import { sourceStore, type NewSource } from '../sources'
 
@@ -16,6 +18,8 @@ export interface IngestOptions {
   /** Test hook: runs after the files are written, before the change and row are recorded. A throw acts like a crash. */
   afterApply?: () => Promise<void> | void
   now?: Date
+  /** F6: enqueue an ingest run in the same transaction (URL and PDF sources). Default true. */
+  run?: boolean
 }
 
 export interface IngestSession {
@@ -92,3 +96,21 @@ export function sourceDetails(fields: Record<string, string | number | null | un
 
 /** `2026-11-26T14:02:11Z` (no milliseconds). */
 export const isoSeconds = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z')
+
+/** F6: the auto-enqueue for URL and PDF sources, run in the transaction that inserts the row (none with `run: false`). */
+export function autoRun(opts: IngestOptions): NewSource['afterRow'] {
+  if (opts.run === false) return undefined
+  return async (tx: pg.PoolClient, s: SourceSummary) => {
+    if (s.kind === 'text') return null
+    const { rows } = await tx.query<{ wiki_id: string; content_hash: string | null }>('select wiki_id, content_hash from app.source where id = $1', [s.id])
+    const run = await enqueueInTx(tx, {
+      id: s.id,
+      wikiId: rows[0]!.wiki_id,
+      kind: s.kind,
+      wordCount: s.wordCount,
+      contentHash: rows[0]!.content_hash,
+      instruction: s.instruction,
+    })
+    return run ? { status: 'queued', runId: run.id } : null
+  }
+}

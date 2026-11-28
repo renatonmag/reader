@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// The agent panel's "Add a source" box: a Link tab (F3.11) and a PDF tab
-// (F4.12), one optional instruction, progress while the source is added, and
-// errors with their next step.
-import { FileTextIcon, LoaderCircleIcon, PlusIcon } from '@lucide/vue'
+// The agent panel's "Add a source" box: a Link tab (F3.11), a PDF tab
+// (F4.12) and a Text tab (F5.14, **New page** without right-click), one
+// optional instruction, progress while the source is added, and errors with
+// their next step.
+import { FilePlusIcon, FileTextIcon, LoaderCircleIcon, PlusIcon } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -20,9 +21,9 @@ const props = defineProps<{
   /** In a dialog whose title already says "Add a source", the label is for screen readers only. */
   hideLabel?: boolean
 }>()
-const emit = defineEmits<{ added: [source: SourceSummary]; open: [path: string] }>()
+const emit = defineEmits<{ added: [source: SourceSummary]; open: [path: string]; 'new-page': [instruction: string] }>()
 
-const tab = ref<'url' | 'pdf'>('url')
+const tab = ref<'url' | 'pdf' | 'text'>('url')
 const url = ref('')
 const instruction = ref('')
 const showInstruction = ref(false)
@@ -151,7 +152,16 @@ function addPdf(file: File) {
 }
 
 function submit(allowDuplicate = false) {
+  if (tab.value === 'text') return newPage()
   return tab.value === 'pdf' ? submitPdf(allowDuplicate) : submitUrl(allowDuplicate)
+}
+
+/** The Text tab: an empty page under Sources, opened in the editor (the instruction goes with it). */
+function newPage() {
+  if (props.busy) return
+  emit('new-page', instruction.value.trim())
+  instruction.value = ''
+  showInstruction.value = false
 }
 
 watch(tab, () => {
@@ -176,6 +186,7 @@ const canRetry = computed(() => tab.value === 'pdf' && !!pdf.value && error.valu
       <TabsList class="w-full">
         <TabsTrigger value="url" :disabled="busy">Link</TabsTrigger>
         <TabsTrigger value="pdf" :disabled="busy">PDF</TabsTrigger>
+        <TabsTrigger value="text" :disabled="busy">Text</TabsTrigger>
       </TabsList>
 
       <TabsContent value="url" class="flex flex-col gap-2">
@@ -208,6 +219,13 @@ const canRetry = computed(() => tab.value === 'pdf' && !!pdf.value && error.valu
           <Button v-else type="button" size="sm" variant="ghost" @click="(pdf = null), (error = null)">Change</Button>
         </div>
       </TabsContent>
+
+      <TabsContent value="text" class="flex flex-col gap-2">
+        <p class="text-xs text-muted-foreground">
+          Opens a new page under Sources. Paste or type into it; it saves as you go. You can also right-click Sources.
+        </p>
+        <Button type="submit" variant="outline" class="self-start" :disabled="busy"><FilePlusIcon /> New page</Button>
+      </TabsContent>
     </Tabs>
 
     <button
@@ -226,7 +244,7 @@ const canRetry = computed(() => tab.value === 'pdf' && !!pdf.value && error.valu
         v-model="instruction"
         rows="2"
         maxlength="500"
-        :placeholder="tab === 'pdf' ? 'e.g. only chapter 3 matters' : 'e.g. focus on pricing'"
+        :placeholder="tab === 'pdf' ? 'e.g. only chapter 3 matters' : tab === 'text' ? 'e.g. only the pricing section matters' : 'e.g. focus on pricing'"
         :disabled="busy"
         class="rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
       />

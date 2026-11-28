@@ -3,7 +3,8 @@
 // are the source of truth; rows can be rebuilt from the manifest and the
 // files' front matter.
 // Plain imports only (no Nitro auto-imports): the CLI scripts use this too.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { cleanText } from '../../shared/paste-rules'
 import type pg from 'pg'
 import type { SourceSummary } from '../../shared/types'
 import { wikiAt, type ChangeOptions, type Lease } from '../lib/wiki'
@@ -29,6 +30,10 @@ interface Row {
   snapshot_of: string | null
   change_id: string | null
   created_at: Date
+  content_hash: string | null
+  revision: number
+  updated_at: Date | null
+  ingested_hash?: string | null
 }
 
 const toSummary = (r: Row): SourceSummary => ({
@@ -45,6 +50,9 @@ const toSummary = (r: Row): SourceSummary => ({
   pageCount: r.page_count,
   snapshotOf: r.snapshot_of,
   createdAt: r.created_at.toISOString(),
+  updatedAt: r.updated_at?.toISOString() ?? null,
+  revision: r.revision,
+  instruction: r.instruction,
 })
 
 const db = () => getPool()
@@ -90,7 +98,14 @@ export interface NewSource {
   title: string
   /** The activity entry's details: url, original, instruction… */
   details: Record<string, unknown>
-  row: Omit<Row, 'change_id' | 'created_at' | 'wiki_id' | 'id' | 'kind' | 'path' | 'page_count'> & { page_count?: number | null }
+  row: Omit<Row, 'change_id' | 'created_at' | 'wiki_id' | 'id' | 'kind' | 'path' | 'page_count' | 'content_hash' | 'revision' | 'updated_at'> & {
+    page_count?: number | null
+    content_hash?: string | null
+  }
+  /** Who adds it: `ingest` for F3/F4, `owner` for a pasted-text page (F5). */
+  actor?: 'ingest' | 'owner'
+  /** F6: runs in the same transaction, after the row is inserted (the auto-enqueue). Its result becomes `ingest`. */
+  afterRow?: (tx: pg.PoolClient, row: SourceSummary) => Promise<SourceSummary['ingest'] | null>
 }
 
 /**
@@ -102,11 +117,12 @@ async function addSource(lease: Lease, src: NewSource, now = new Date(), hooks: 
   const wiki = wikiAt(lease.wikiId)
   const manifest = [...parseManifest(await wiki.read(MANIFEST_PATH)), src.entry]
   let row: Row | undefined
+  let ingest: SourceSummary['ingest'] | null = null
   await wiki.change(
     lease,
     {
       kind: 'source.added',
-      actor: 'ingest',
+      actor: src.actor ?? 'ingest',
       title: src.title,
       details: { sourceId: src.entry.id, kind: src.entry.kind, path: src.entry.path, ...src.details },
       put: [
@@ -114,16 +130,23 @@ async function addSource(lease: Lease, src: NewSource, now = new Date(), hooks: 
         { path: MANIFEST_PATH, content: serializeManifest(manifest) },
       ],
     },
-    { ...hooks, now, inTx: async (tx, activity) => void (row = await insertRow(tx, lease.wikiId, src, activity.id, now)) },
+    {
+      ...hooks,
+      now,
+      inTx: async (tx, activity) => {
+        row = await insertRow(tx, lease.wikiId, src, activity.id, now)
+        if (src.afterRow) ingest = await src.afterRow(tx, toSummary(row))
+      },
+    },
   )
-  return toSummary(row!)
+  return { ...toSummary(row!), ingest: ingest ?? { status: 'none' as const } }
 }
 
 async function insertRow(tx: pg.PoolClient, wikiId: string, src: NewSource, changeId: string, now: Date) {
   const { rows } = await tx.query<Row>(
     `insert into app.source (id, wiki_id, kind, path, original, title, site_name, url, canonical_url,
-       word_count, image_count, page_count, instruction, snapshot_of, change_id, created_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning *`,
+       word_count, image_count, page_count, instruction, snapshot_of, change_id, created_at, content_hash)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) returning *`,
     [
       src.entry.id,
       wikiId,
@@ -141,6 +164,8 @@ async function insertRow(tx: pg.PoolClient, wikiId: string, src: NewSource, chan
       src.row.snapshot_of,
       changeId,
       now,
+      // F6: URL and PDF sources hash their markdown (immutable), so a run can record what it read.
+      src.row.content_hash ?? contentHash(src.markdown),
     ],
   )
   return rows[0]!
@@ -167,6 +192,15 @@ export function readFrontMatter(markdown: string): Record<string, string> {
   return out
 }
 
+/** A text source's body (after its front matter) and the hash of it without its title (F5). */
+export function textRowFields(file: string) {
+  const body = file.replace(/^---\n[\s\S]*?\n---\n/, '')
+  return { body, contentHash: contentHash(cleanText(body).hashInput) }
+}
+
+/** SHA-256 hex of a text source's body without its title heading. */
+export const contentHash = (s: string) => createHash('sha256').update(s).digest('hex')
+
 const IMAGE_BLOB = /^[0-9a-f]{64}\.(png|jpg|gif|webp|avif)$/
 const PDF_BLOB = /^[0-9a-f]{64}\.pdf$/
 
@@ -186,17 +220,56 @@ export async function servableBlob(wikiId: string, file: string): Promise<{ byte
   return bytes ? { bytes, ext: pdf ? 'pdf' : image![1]! } : null
 }
 
+/** F6: each source's ingest status, from its latest run and the two hashes. */
+async function withIngest(wikiId: string, rows: Row[]): Promise<SourceSummary[]> {
+  if (!rows.length) return []
+  const { rows: runs } = await db().query<{ source_id: string; id: string; status: string; at: Date }>(
+    `select distinct on (source_id) source_id, id, status, coalesce(ended_at, started_at, created_at) as at
+     from app.agent_run where wiki_id = $1 and source_id = any($2) order by source_id, created_at desc`,
+    [wikiId, rows.map((r) => r.id)],
+  )
+  const latest = new Map(runs.map((r) => [r.source_id, r]))
+  return rows.map((r) => ({ ...toSummary(r), ingest: ingestStatus(r, latest.get(r.id)) }))
+}
+
+export function ingestStatus(r: Pick<Row, 'content_hash' | 'ingested_hash'>, run?: { id: string; status: string; at: Date }): NonNullable<SourceSummary['ingest']> {
+  const at = run?.at.toISOString()
+  if (run && (run.status === 'queued' || run.status === 'running')) return { status: run.status, runId: run.id, at }
+  if (run?.status === 'failed') return { status: 'failed', runId: run.id, at }
+  if (r.ingested_hash) {
+    const changed = !!r.content_hash && r.content_hash !== r.ingested_hash
+    return { status: changed ? 'changed' : 'ingested', ...(run ? { runId: run.id, at } : {}) }
+  }
+  return { status: 'none', ...(run ? { runId: run.id, at } : {}) }
+}
+
 export const sourceStore = {
   addSource,
+  toSummary,
+
+  /** The raw row, for text-source saves (F5) that need the revision and hash. */
+  async row(wikiId: string, id: string, db_: pg.Pool | pg.PoolClient = db()) {
+    const { rows } = await db_.query<Row>('select * from app.source where wiki_id = $1 and id = $2', [wikiId, id])
+    return rows[0] ?? null
+  },
+
+  /** Another source in the wiki with this text (F5's same-text notice). */
+  async findByContentHash(wikiId: string, hash: string, exceptId: string) {
+    const { rows } = await db().query<Row>(
+      'select * from app.source where wiki_id = $1 and content_hash = $2 and id <> $3 order by created_at limit 1',
+      [wikiId, hash, exceptId],
+    )
+    return rows[0] ? toSummary(rows[0]) : null
+  },
 
   async list(wikiId: string) {
     const { rows } = await db().query<Row>('select * from app.source where wiki_id = $1 order by created_at desc', [wikiId])
-    return rows.map(toSummary)
+    return withIngest(wikiId, rows)
   },
 
   async get(wikiId: string, id: string) {
     const { rows } = await db().query<Row>('select * from app.source where wiki_id = $1 and id = $2', [wikiId, id])
-    return rows[0] ? toSummary(rows[0]) : null
+    return rows[0] ? (await withIngest(wikiId, rows))[0]! : null
   },
 
   /** The newest source with this original blob (`<sha256>.pdf`), for the upload duplicate check (F4). */
@@ -259,12 +332,14 @@ export const sourceStore = {
         if (have.has(e.id)) continue
         const md = (await wikiAt(wikiId).read(e.path)) ?? ''
         const fm = readFrontMatter(md)
+        // Text sources (F5): the hash and last save come from the file, so a rebuilt row matches it.
+        const text = e.kind === 'text' ? textRowFields(md) : null
         await db().query(
           `insert into app.source (id, wiki_id, kind, path, original, title, site_name, url, canonical_url,
-             word_count, image_count, page_count, snapshot_of, change_id, created_at)
+             word_count, image_count, page_count, snapshot_of, change_id, created_at, content_hash, updated_at)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
              (select id from app.wiki_activity where wiki_id = $2 and kind = 'source.added' and details->>'sourceId' = $1 limit 1),
-             $14) on conflict do nothing`,
+             $14, $15, $16) on conflict do nothing`,
           [
             e.id,
             wikiId,
@@ -280,6 +355,8 @@ export const sourceStore = {
             Number(fm.pages) || null,
             e.snapshot_of && have.has(e.snapshot_of) ? e.snapshot_of : null,
             fm.fetched_at || fm.added_at ? new Date((fm.fetched_at || fm.added_at)!) : new Date(`${e.added}T00:00:00Z`),
+            text?.contentHash ?? null,
+            fm.updated_at ? new Date(fm.updated_at) : null,
           ],
         )
         have.add(e.id)

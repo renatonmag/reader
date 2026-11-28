@@ -1,0 +1,9 @@
+{
+  "name": "llmwiki-agent",
+  "private": true,
+  "type": "module",
+  "description": "The F6 agent sandbox: runner.mjs and a pinned Claude Agent SDK. Built into the llmwiki-agent image.",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.332"
+  }
+}
